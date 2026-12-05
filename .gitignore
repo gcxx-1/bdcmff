@@ -1,0 +1,11 @@
+# 运行时产物，不进版本库
+_work/
+__pycache__/
+*.pyc
+
+# 本机配置（含个人路径）与密码本
+config.json
+passwords.json
+
+# 输出目录
+输出/
