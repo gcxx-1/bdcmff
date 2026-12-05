@@ -15,7 +15,8 @@ from .store import Manifest, make_key
 TMP_PREFIX = ".extract_tmp_"
 
 
-def plan(units: list[dict], out_root: str | Path, force: bool = False) -> list[dict]:
+def plan(units: list[dict], out_root: str | Path, force: bool = False,
+         layout: str = "flat") -> list[dict]:
     """只算不干：给每个可处理项生成目标路径和预计占用。
 
     目标由扫描阶段算好的 target_rel 决定，天然保留「文件夹内套文件夹」的层级。
@@ -29,7 +30,7 @@ def plan(units: list[dict], out_root: str | Path, force: bool = False) -> list[d
         target = out_root / u["target_rel"]
         items.append(
             {
-                "folder": u["target_rel"],
+                "folder": u.get("display") or u["target_rel"],
                 "label": u.get("label", ""),
                 "archive": str(arc),
                 "target": str(target),
@@ -41,7 +42,9 @@ def plan(units: list[dict], out_root: str | Path, force: bool = False) -> list[d
                 "format": u.get("format") or "zip",
                 "volume": bool(u.get("volume")),
                 "volume_parts": u.get("volume_parts", 1),
-                "will": "extract" if force else ("skip_exists" if _nonempty(target) else "extract"),
+                "will": ("extract" if (force or layout == "flat")
+                         else ("skip_exists" if _nonempty(target) else "extract")),
+                "merge": force or layout == "flat",
             }
         )
     return items
@@ -57,12 +60,13 @@ def extract_all(
     password: str | None = None,
     flatten: bool = False,
     force: bool = False,
+    layout: str = "flat",
 ) -> dict:
     out_root = Path(out_root)
     if not dry:
         out_root.mkdir(parents=True, exist_ok=True)
 
-    items = plan(units, out_root, force)
+    items = plan(units, out_root, force, layout)
     stats = {"total": len(items), "done": 0, "skip_exists": 0, "skip_done": 0, "fail": 0, "files": 0, "bytes": 0}
     total = len(items) or 1
 
@@ -75,8 +79,9 @@ def extract_all(
             size, mtime = 0, 0.0
 
         # 记录只是缓存，必须回看真实输出：用户可能已经把解压出来的东西删了。
-        if not force and manifest and manifest.status(str(arc), size, mtime) == "done":
-            if _has_files(Path(item["target"])):
+        rec = manifest.get(str(arc), size, mtime) if manifest else None
+        if not force and rec and rec.get("status") == "done":
+            if _output_present(Path(item["target"]), rec.get("outputs")):
                 stats["skip_done"] += 1
                 if bridge:
                     bridge.log(f"[{idx}/{total}] 已解压过，跳过：{item['folder']}", "mute")
@@ -112,7 +117,8 @@ def extract_all(
         for attempt in range(retry + 1):
             ok, note = _extract_one(arc, Path(item["target"]), item["encoding"],
                                     item.get("format", "zip"), password,
-                                    item.get("volume", False), flatten, force)
+                                    item.get("volume", False), flatten,
+                                    item.get("merge", False))
             if ok:
                 break
             # 密码、缺卷、损坏这类问题重试多少次都一样，别浪费一遍全量解压
@@ -137,7 +143,8 @@ def extract_all(
             if manifest:
                 manifest.put({"key": make_key(str(arc), size, mtime), "folder": item["folder"],
                               "archive": str(arc), "status": "done", "out": item["target"],
-                              "files": note.get("files", 0)})
+                              "files": note.get("files", 0),
+                              "outputs": note.get("outputs", [])})
         else:
             stats["fail"] += 1
             if bridge:
@@ -182,14 +189,15 @@ def _extract_one(arc: Path, target: Path, encoding: str, fmt: str = "zip",
         if flatten:
             _flatten(tmp)
 
-        files = sum(1 for p in tmp.rglob("*") if p.is_file())
+        outs = [str(p.relative_to(tmp)) for p in tmp.rglob("*") if p.is_file()][:300]
+        files = len(outs)
         if target.exists():
             if _nonempty(target):
                 if merge:
                     _merge_into(tmp, target)
                     shutil.rmtree(tmp, ignore_errors=True)
                     return True, {"files": files, "dur": time.time() - started,
-                                  "renamed": renamed, "merged": True}
+                                  "renamed": renamed, "merged": True, "outputs": outs}
                 shutil.rmtree(tmp, ignore_errors=True)
                 return False, "目标目录已存在且非空"
             try:
@@ -197,7 +205,8 @@ def _extract_one(arc: Path, target: Path, encoding: str, fmt: str = "zip",
             except OSError:
                 pass
         os.replace(tmp, target)
-        return True, {"files": files, "dur": time.time() - started, "renamed": renamed}
+        return True, {"files": files, "dur": time.time() - started,
+                      "renamed": renamed, "outputs": outs}
     except zipfile.BadZipFile as exc:
         shutil.rmtree(tmp, ignore_errors=True)
         return False, f"压缩包损坏：{exc}"
@@ -365,6 +374,16 @@ def _merge_into(tmp: Path, target: Path) -> None:
         else:
             dst.parent.mkdir(parents=True, exist_ok=True)
             os.replace(src, dst)
+
+
+def _output_present(target: Path, outs: list[str] | None) -> bool:
+    """本单元解出来的文件是否还有任意一个留在原地。"""
+    if outs:
+        try:
+            return any((target / o).exists() for o in outs)
+        except OSError:
+            return False
+    return _has_files(target)
 
 
 def _has_files(p: Path) -> bool:

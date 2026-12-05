@@ -136,7 +136,8 @@ def probe(archive: Path, fmt: str | None = None, is_volume: bool = False,
 
 
 def scan_roots(roots: list[str | Path], max_depth: int = 3, bridge=None,
-               password: str | None = None) -> tuple[list[dict], list[dict]]:
+               password: str | None = None,
+               layout: str = "flat") -> tuple[list[dict], list[dict]]:
     """返回 (处理单元列表, 每个根目录的概况)。
 
     unit 字段：
@@ -203,12 +204,16 @@ def scan_roots(roots: list[str | Path], max_depth: int = 3, bridge=None,
                 rel_s = "." if str(rel_parent) == "." else str(rel_parent)
             except ValueError:
                 rel_s = "."
-            base_rel = Path(root_label) if rel_s == "." else Path(root_label) / rel_s
+            label_rel = Path(root_label) if rel_s == "." else Path(root_label) / rel_s
+            # flat：不保留来源文件夹这一层，包内结构直接落到输出目录
+            base_rel = (Path(".") if rel_s == "." else Path(rel_s)) \
+                if layout == "flat" else label_rel
 
             for z in sorted(zips, key=lambda p: natural_key(p.name)):
                 hint = hints.get(str(z), {})
                 stem = volumes.display_name(z) if hint.get("volume") else z.stem
                 target_rel = base_rel if len(zips) == 1 else base_rel / stem
+                display_rel = label_rel if len(zips) == 1 else label_rel / stem
                 meta = probe(z, hint.get("fmt"), hint.get("volume", False), password)
                 if meta["error"]:
                     status = "bad_zip"
@@ -223,7 +228,8 @@ def scan_roots(roots: list[str | Path], max_depth: int = 3, bridge=None,
                     # 否则「密码正确、目录也列出来了」反而会被挡在解压队列外。
                     status = "ok"
                 units.append({
-                    "label": str(base_rel),
+                    "label": str(label_rel),
+                    "display": str(display_rel),
                     "format": meta["format"],
                     "volume": bool(hint.get("volume")),
                     "volume_parts": hint.get("parts", 1),

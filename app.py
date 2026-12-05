@@ -64,6 +64,7 @@ DEFAULTS = {
     "keep": "",
     "depth": 3,
     "flatten": False,
+    "layout": "flat",
     "topmost": True,
     "geometry": "",
 }
@@ -740,13 +741,14 @@ class App:
         if not self._prepare():
             return
         self._start("扫描", self._task_scan, [str(p) for p in self.scope],
-                    self._depth(), self.var_pwd.get())
+                    self._depth(), self.var_pwd.get(),
+                    self.cfg.get("layout", "flat"))
 
     def _task_scan(self, bridge: Bridge, roots: list[str], depth: int,
-                   password: str = "") -> None:
+                   password: str = "", layout: str = "flat") -> None:
         if password:
             bridge.log("扫描时带上密码，可以校验它对不对", "mute")
-        units, root_stats = scanmod.scan_roots(roots, depth, bridge, password or None)
+        units, root_stats = scanmod.scan_roots(roots, depth, bridge, password or None, layout)
         self.q.put(("units", units))
         s = scanmod.summarize(units)
         report.write_csv(WORK / "reports" / "scan.csv", units)
@@ -782,6 +784,8 @@ class App:
                      self.var_out.get().strip() or str(self.scope[0].parent / "输出"), ""]
             if force:
                 lines += ["重解模式：忽略已解压记录，", "已存在的内容会被包里的同名文件覆盖。"]
+            elif self.cfg.get("layout", "flat") == "flat":
+                lines.append("结果直接放进输出目录，同名文件会被覆盖。")
             else:
                 lines.append("源文件夹全程只读，已存在的同名目录跳过。")
             if not Confirm(self.root, "重新解压" if force else "开始解压", lines,
@@ -790,15 +794,16 @@ class App:
         self._last_pwd = self.var_pwd.get().strip()
         self._start("解压试运行" if dry else "解压", self._task_extract,
                     str(self.var_out.get().strip()), dry, self._depth(),
-                    self.var_pwd.get(), force)
+                    self.var_pwd.get(), force, self.cfg.get("layout", "flat"))
 
     def _task_extract(self, bridge: Bridge, out: str, dry: bool, depth: int,
-                      password: str = "", force: bool = False) -> None:
+                      password: str = "", force: bool = False,
+                      layout: str = "flat") -> None:
         units = self.units
         if not units:
             bridge.log("尚未扫描，自动扫描一次", "mute")
             units, _ = scanmod.scan_roots([str(p) for p in self.scope], depth, bridge,
-                                          password or None)
+                                          password or None, layout)
             self.q.put(("units", units))
         if not dry:
             n = extmod.cleanup_tmp(out)
@@ -811,7 +816,7 @@ class App:
         stats = extmod.extract_all(units, out, bridge, self.manifest, dry=dry,
                                    password=password or None,
                                    flatten=bool(self.cfg.get("flatten", False)),
-                                   force=force)
+                                   force=force, layout=layout)
         self.q.put(("extract_stats", stats))
 
     def _after_extract(self, stats: dict) -> None:
