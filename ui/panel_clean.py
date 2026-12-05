@@ -13,7 +13,7 @@ from engine import report, scan as scanmod
 from ui import theme as T
 
 WORK = Path(__file__).resolve().parent.parent / "_work"
-DEFAULT_RULES = "*.html\n298.jpg"
+DEFAULT_RULES = "*.html\n*.url\n298.jpg"
 
 
 class CleanPanel(tk.Frame):
@@ -56,8 +56,10 @@ class CleanPanel(tk.Frame):
         self.txt.insert("1.0", self.host.cfg.get("clean_rules") or DEFAULT_RULES)
         self.txt.bind("<FocusOut>", self._save_rules)
 
-        tk.Label(self, text="例：*.html  298.jpg  001-010.jpg  预览*.png  |  区分大小写不敏感",
-                 bg=T.PAPER, fg=T.INK3, font=T.F_S, anchor="w").pack(fill="x", pady=(4, 0))
+        tk.Label(self, text="例：*.html  *.url  *.lnk  298.jpg  001-010.jpg\n"
+                            "支持区间（001-010），中文逗号分隔，不分大小写",
+                 bg=T.PAPER, fg=T.INK3, font=T.F_S, anchor="w", justify="left",
+                 wraplength=404).pack(fill="x", pady=(4, 0))
 
         T.hair(self, pady=(10, 0))
 

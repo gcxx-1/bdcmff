@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import fnmatch
 import os
+import re
 from pathlib import Path
 
 from .recycle import send_to_trash
@@ -18,10 +19,68 @@ PROTECTED_DIRS = {"_work", ".workbuddy", "engine", ".git", "__pycache__"}
 PROTECTED_FILES = {"app.py", "config.json", "启动程序.bat", "README.md"}
 
 
+_SPLIT = re.compile(r"[,，、;；\n\r\t]+")
+
+
 def parse_rules(text: str) -> list[str]:
-    """把 "*.tmp, *.bak  Thumbs.db" 解析成列表。"""
-    raw = text.replace("\n", ",").replace(";", ",").replace("\t", ",")
-    return [p.strip() for p in raw.split(",") if p.strip()]
+    """拆规则。逗号、全角逗号、顿号、分号、换行都算分隔符。
+
+    中文输入法下很容易打出"，"，只按 ASCII 逗号拆会把
+    "*.html，*.url" 当成一个整体，结果一条都匹配不上。
+    """
+    out = []
+    for part in _SPLIT.split(text or ""):
+        part = part.replace("\u3000", " ").strip().strip("\"'")
+        if part:
+            out.append(part)
+    return out
+
+
+_RANGE = re.compile(r"^(?P<pre>[^\d]*)(?P<a>\d+)\s*[-~]\s*(?P<b>\d+)(?P<post>.*)$")
+
+
+def matcher(pattern: str):
+    """把一条规则编译成判定函数。支持三种写法：
+
+        *.html        通配符（fnmatch）
+        298.jpg       精确文件名
+        001-010.jpg   数字区间（含端点，位数不限）
+        .url          省略星号的扩展名，等价于 *.url
+    """
+    p = (pattern or "").strip().strip("\"'")
+    if not p:
+        return None
+
+    if p.startswith(".") and "*" not in p and "?" not in p:
+        p = "*" + p                       # .url → *.url
+
+    if "*" not in p and "?" not in p:
+        m = _RANGE.match(p)
+        if m and not re.search(r"\d", m.group("post")):
+            a, b = int(m.group("a")), int(m.group("b"))
+            if a > b:
+                a, b = b, a                  # 010-001 也照区间处理
+            pre = m.group("pre").lower()
+            post = m.group("post").lower()
+
+            def in_range(name: str) -> bool:
+                if not name.startswith(pre) or (post and not name.endswith(post)):
+                    return False
+                tail = name[len(pre): len(name) - len(post)] if post else name[len(pre):]
+                return tail.isdigit() and a <= int(tail) <= b
+
+            return in_range
+
+    if "*" in p or "?" in p:
+        low = p.lower()
+        return lambda name: fnmatch.fnmatch(name, low)
+
+    low = p.lower()
+    return lambda name: name == low
+
+
+def compile_rules(patterns: list[str]) -> list:
+    return [m for m in (matcher(p) for p in patterns) if m]
 
 
 def collect(
@@ -36,9 +95,8 @@ def collect(
 
     recursive=False 时只看文件夹第一层，不进子目录。
     """
-    keep = keep or []
-    pat_l = [p.lower() for p in patterns]
-    keep_l = [k.lower() for k in keep]
+    rules = compile_rules(patterns)
+    keep_rules = compile_rules(keep or [])
     found: list[dict] = []
     roots = [Path(r) for r in roots]
 
@@ -53,9 +111,9 @@ def collect(
             for name in files:
                 p = curp / name
                 low = name.lower()
-                if any(fnmatch.fnmatch(low, k) for k in keep_l):
+                if any(k(low) for k in keep_rules):
                     continue
-                if not any(fnmatch.fnmatch(low, pat) for pat in pat_l):
+                if not any(r(low) for r in rules):
                     continue
                 if _protected(p, root):
                     continue

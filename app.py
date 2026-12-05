@@ -33,7 +33,7 @@ W_MIN, H_MIN = 306, 46
 DEFAULTS = {
     "scope": [], "base": "", "out": "", "depth": 3,
     "flatten": False, "layout": "flat",
-    "clean_scope": [], "clean_rules": "*.html\n298.jpg", "clean_recursive": True,
+    "clean_scope": [], "clean_rules": "*.html\n*.url\n298.jpg", "clean_recursive": True,
     "topmost": True, "geometry": "",
 }
 
