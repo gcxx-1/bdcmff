@@ -63,6 +63,14 @@ class Frame(tk.Toplevel):
         self.shell = shell
         self.bind("<Escape>", lambda e: self._done(None))
 
+    def fit(self, min_h: int = 150, max_h: int = 680) -> None:
+        """按内容实际需要的高度撑开，避免固定高度把底部按钮挤掉。"""
+        self.update_idletasks()
+        w = self.winfo_width() or self.winfo_reqwidth()
+        h = max(min_h, min(self.winfo_reqheight(), max_h))
+        self.geometry(f"{w}x{h}")
+        self.update_idletasks()
+
     def _center(self, parent=None, dy: int = 0) -> None:
         parent = parent if (parent is not None and hasattr(parent, "winfo_rootx")) else self._owner
         self.update_idletasks()
@@ -121,17 +129,21 @@ class Confirm(Frame):
         tk.Label(body, text=title, bg=PAPER, fg=INK, font=F_H2).pack(anchor="w", pady=(2, 6))
         tk.Frame(body, bg=HAIR, height=1).pack(fill="x", pady=(0, 8))
 
-        txt = tk.Text(body, bg=PAPER, fg=INK2, font=F_S, relief="flat", bd=0,
-                      height=max(2, min(len(lines), 8)), wrap="word", highlightthickness=0)
-        txt.pack(fill="both", expand=True)
-        txt.insert("1.0", "\n".join(lines))
-        txt.configure(state="disabled")
-
+        # 按钮行先 pack 到最底部，保证永远可见；正文再吸收剩余高度。
         row = tk.Frame(body, bg=PAPER)
-        row.pack(fill="x", pady=(8, 0))
+        row.pack(fill="x", side="bottom", pady=(10, 0))
         b_ok = btn(row, ok_text, lambda: self._done(True), "danger" if danger else "solid")
         b_ok.pack(side="right")
         b_cancel = btn(row, "取消", lambda: self._done(None), "line")
         b_cancel.pack(side="right", padx=(0, 8))
+
+        txt = tk.Text(body, bg=PAPER, fg=INK2, font=F_S, relief="flat", bd=0,
+                      height=min(max(len(lines), 2), 18), wrap="word", highlightthickness=0,
+                      spacing1=1, spacing3=2)
+        txt.pack(fill="both", expand=True)
+        txt.insert("1.0", "\n".join(lines))
+        txt.configure(state="disabled")
+
+        self.fit()
         self._center(parent)
         self.bind("<Return>", lambda e: self._done(True))
