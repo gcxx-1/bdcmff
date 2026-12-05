@@ -29,9 +29,13 @@ def collect(
     patterns: list[str],
     keep: list[str] | None = None,
     max_depth: int = 8,
+    recursive: bool = True,
     bridge=None,
 ) -> list[dict]:
-    """只扫描不删除，候选一律带大小，便于人工确认。"""
+    """只扫描不删除，候选一律带大小，便于人工确认。
+
+    recursive=False 时只看文件夹第一层，不进子目录。
+    """
     keep = keep or []
     pat_l = [p.lower() for p in patterns]
     keep_l = [k.lower() for k in keep]
@@ -43,7 +47,7 @@ def collect(
         for cur, dirs, files in os.walk(root):
             curp = Path(cur)
             depth = len(curp.parts) - base_depth
-            if depth >= max_depth:
+            if depth >= max_depth or not recursive:
                 dirs[:] = []
             dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".")]
             for name in files:
@@ -120,6 +124,17 @@ def _protected(path: Path, root: Path) -> bool:
     if path.is_symlink() or path.is_dir():
         return True
     return False
+
+
+def group(candidates: list[dict]) -> list[dict]:
+    """按文件名归组，用于"298.jpg × 87"这种汇总。"""
+    buckets: dict[str, dict] = {}
+    for c in candidates:
+        key = c["name"].lower()
+        b = buckets.setdefault(key, {"name": c["name"], "count": 0, "bytes": 0})
+        b["count"] += 1
+        b["bytes"] += c.get("bytes", 0)
+    return sorted(buckets.values(), key=lambda x: (-x["count"], x["name"].lower()))
 
 
 def total_size(candidates: list[dict]) -> int:
