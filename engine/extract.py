@@ -55,6 +55,7 @@ def extract_all(
     dry: bool = False,
     retry: int = 1,
     password: str | None = None,
+    flatten: bool = False,
 ) -> dict:
     out_root = Path(out_root)
     if not dry:
@@ -104,7 +105,7 @@ def extract_all(
         for attempt in range(retry + 1):
             ok, note = _extract_one(arc, Path(item["target"]), item["encoding"],
                                     item.get("format", "zip"), password,
-                                    item.get("volume", False))
+                                    item.get("volume", False), flatten)
             if ok:
                 break
             # 密码、缺卷、损坏这类问题重试多少次都一样，别浪费一遍全量解压
@@ -123,6 +124,9 @@ def extract_all(
                     f"{note.get('dur', 0):.1f}s",
                     "ok",
                 )
+            if bridge and note.get("renamed"):
+                sample = note["renamed"][0]
+                bridge.log(f"    有 {len(note['renamed'])} 个名字 Windows 存不下，已替换：{sample}", "warn")
             if manifest:
                 manifest.put({"key": make_key(str(arc), size, mtime), "folder": item["folder"],
                               "archive": str(arc), "status": "done", "out": item["target"],
@@ -143,7 +147,8 @@ def extract_all(
 
 def _extract_one(arc: Path, target: Path, encoding: str, fmt: str = "zip",
                  password: str | None = None,
-                 is_volume: bool = False) -> tuple[bool, object]:
+                 is_volume: bool = False,
+                 flatten: bool = False) -> tuple[bool, object]:
     started = time.time()
     tmp = target.parent / f"{TMP_PREFIX}{uuid.uuid4().hex[:8]}"
     if tmp.exists():
@@ -151,10 +156,10 @@ def _extract_one(arc: Path, target: Path, encoding: str, fmt: str = "zip",
     tmp.mkdir(parents=True, exist_ok=True)
 
     try:
+        renamed: list[str] = []
         if fmt == "zip" and not is_volume:
-            if _unzip_with_zipfile(arc, tmp, encoding, password, is_volume):
-                pass
-            else:
+            ok_zip, renamed = _unzip_with_zipfile(arc, tmp, encoding, password)
+            if not ok_zip:
                 ok, msg = bandizip.extract(arc, tmp, password)
                 if not ok:
                     shutil.rmtree(tmp, ignore_errors=True)
@@ -166,7 +171,8 @@ def _extract_one(arc: Path, target: Path, encoding: str, fmt: str = "zip",
                 shutil.rmtree(tmp, ignore_errors=True)
                 return False, msg
 
-        _flatten(tmp)
+        if flatten:
+            _flatten(tmp)
 
         files = sum(1 for p in tmp.rglob("*") if p.is_file())
         if target.exists():
@@ -178,7 +184,7 @@ def _extract_one(arc: Path, target: Path, encoding: str, fmt: str = "zip",
             except OSError:
                 pass
         os.replace(tmp, target)
-        return True, {"files": files, "dur": time.time() - started}
+        return True, {"files": files, "dur": time.time() - started, "renamed": renamed}
     except zipfile.BadZipFile as exc:
         shutil.rmtree(tmp, ignore_errors=True)
         return False, f"压缩包损坏：{exc}"
@@ -197,8 +203,12 @@ def _extract_one(arc: Path, target: Path, encoding: str, fmt: str = "zip",
 
 
 def _unzip_with_zipfile(arc: Path, tmp: Path, encoding: str,
-                        password: str | None, is_volume: bool) -> bool:
-    """用标准库解 zip；遇到 AES / 密码问题返回 False 交给 Bandizip 兜底。"""
+                        password: str | None) -> tuple[bool, list[str]]:
+    """用标准库解 zip。返回 (是否成功, 被迫改名的条目)。
+
+    刻意不用 extractall：它会按 Windows 规则把文件名里的非法字符改写成下划线，
+    那就是"改名"。这里按条目原名写盘，只有真的写不进去时才降级改名并上报。
+    """
     pwd = None
     if password:
         for enc in ("utf-8", "gbk"):
@@ -212,15 +222,92 @@ def _unzip_with_zipfile(arc: Path, tmp: Path, encoding: str,
             bad = zf.testzip()
             if bad is not None:
                 raise RuntimeError(f"CRC 校验失败：{bad}")
-            zf.extractall(tmp, pwd=pwd)
-        return True
+            renamed = _extract_verbatim(zf, tmp, pwd)
+        return True, renamed
     except (RuntimeError, NotImplementedError, zipfile.BadZipFile):
         for p in tmp.iterdir():
             if p.is_dir():
                 shutil.rmtree(p, ignore_errors=True)
             else:
                 p.unlink(missing_ok=True)
-        return False
+        return False, []
+
+
+_ILLEGAL = '<>:"|?*'
+
+
+def _sanitize(name: str) -> str:
+    out = "".join("_" if ch in _ILLEGAL or ord(ch) < 32 else ch for ch in name)
+    return out.rstrip(" .") or "_"
+
+
+def _extract_verbatim(zf: zipfile.ZipFile, root: Path, pwd: bytes | None) -> list[str]:
+    """按压缩包内的原名写盘。返回被降级改名的条目说明。
+
+    例外只有一类：Windows 根本无法表达的字符（: * ? " < > | 与控制符）。
+    这类名字直接交给系统会变成 NTFS 数据流或直接失败，只能替换并如实上报。
+    """
+    root_r = root.resolve()
+    renamed: list[str] = []
+
+    for info in zf.infolist():
+        raw = info.filename
+        if not raw or info.is_dir() or raw.endswith(("/", "\\")):
+            continue
+
+        parts = [p for p in raw.replace("\\", "/").split("/")
+                 if p not in ("", ".", "..")]
+        if not parts:
+            continue
+
+        leaf = parts[-1]
+        impossible = (any(ch in _ILLEGAL or ord(ch) < 32 for ch in leaf)
+                      or leaf != leaf.rstrip(" ."))
+
+        if impossible:
+            safe_parts = parts[:-1] + [_sanitize(leaf)]
+            dest = root_r.joinpath(*safe_parts)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            _copy_entry(zf, info, dest, pwd)
+            renamed.append(f"{raw} → {'/'.join(safe_parts)}")
+            _restore_mtime(dest, info)
+            continue
+
+        dest = root_r.joinpath(*parts)
+        try:
+            dest.resolve().relative_to(root_r)          # 防目录穿越
+        except ValueError:
+            continue
+
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            _copy_entry(zf, info, dest, pwd)
+        except OSError:
+            safe_parts = parts[:-1] + [_sanitize(leaf)]
+            alt = root_r.joinpath(*safe_parts)
+            alt.parent.mkdir(parents=True, exist_ok=True)
+            _copy_entry(zf, info, alt, pwd)
+            renamed.append(f"{raw} → {'/'.join(safe_parts)}")
+            dest = alt
+
+        _restore_mtime(dest, info)
+
+    return renamed
+
+
+def _copy_entry(zf: zipfile.ZipFile, info: zipfile.ZipInfo, dest: Path,
+                pwd: bytes | None) -> None:
+    with zf.open(info, pwd=pwd) as src, open(dest, "wb") as out:
+        shutil.copyfileobj(src, out, 1024 * 256)
+
+
+def _restore_mtime(dest: Path, info: zipfile.ZipInfo) -> None:
+    """把压缩包里记录的时间还原到文件上。"""
+    try:
+        ts = time.mktime(tuple(info.date_time) + (0, 0, -1))
+        os.utime(dest, (ts, ts))
+    except (OverflowError, ValueError, OSError):
+        pass
 
 
 def _flatten(root: Path, max_depth: int = 3) -> None:

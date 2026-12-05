@@ -63,6 +63,7 @@ DEFAULTS = {
     "rules": "*.tmp,*.bak,Thumbs.db,desktop.ini",
     "keep": "",
     "depth": 3,
+    "flatten": False,
     "topmost": True,
     "geometry": "",
 }
@@ -804,7 +805,8 @@ class App:
         if password:
             bridge.log("已设置解压密码", "mute")
         stats = extmod.extract_all(units, out, bridge, self.manifest, dry=dry,
-                                   password=password or None)
+                                   password=password or None,
+                                   flatten=bool(self.cfg.get("flatten", False)))
         self.q.put(("extract_stats", stats))
 
     def _after_extract(self, stats: dict) -> None:
