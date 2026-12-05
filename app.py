@@ -225,7 +225,8 @@ class App:
         self.b_scan = self._action(0, "01", "SCAN", "扫描", [("扫描", self.do_scan, "solid")])
         self.b_ext_dry = self._action(1, "02", "EXTRACT", "解压",
                                       [("试运行", lambda: self.do_extract(True), "ghost"),
-                                       ("执行", lambda: self.do_extract(False), "line")])
+                                       ("执行", lambda: self.do_extract(False), "line"),
+                                       ("重解", lambda: self.do_extract(False, True), "ghost")])
         self.b_del_dry = self._action(2, "03", "DELETE", "清理",
                                       [("试运行", lambda: self.do_delete(True), "line"),
                                        ("执行", self.do_delete_run, "danger")])
@@ -772,24 +773,27 @@ class App:
                            f" · 密码错误 {s.get('bad_password', 0)}"
                            f" · 损坏 {s['review']} · 分卷 {s.get('volumes', 0)}")
 
-    def do_extract(self, dry: bool) -> None:
+    def do_extract(self, dry: bool, force: bool = False) -> None:
         if not self._prepare():
             return
         if not dry:
             s = scanmod.summarize(self.units) if self.units else {"ok": "?"}
-            if not Confirm(self.root, "开始解压",
-                           [f"将解压 {s['ok']} 个压缩包到：",
-                            self.var_out.get().strip() or str(self.scope[0].parent / "输出"),
-                            "", "源文件夹全程只读，已存在的同名目录跳过。"],
-                           "开始解压").show():
+            lines = [f"将解压 {s['ok']} 个压缩包到：",
+                     self.var_out.get().strip() or str(self.scope[0].parent / "输出"), ""]
+            if force:
+                lines += ["重解模式：忽略已解压记录，", "已存在的内容会被包里的同名文件覆盖。"]
+            else:
+                lines.append("源文件夹全程只读，已存在的同名目录跳过。")
+            if not Confirm(self.root, "重新解压" if force else "开始解压", lines,
+                           "开始重解" if force else "开始解压").show():
                 return
         self._last_pwd = self.var_pwd.get().strip()
         self._start("解压试运行" if dry else "解压", self._task_extract,
                     str(self.var_out.get().strip()), dry, self._depth(),
-                    self.var_pwd.get())
+                    self.var_pwd.get(), force)
 
     def _task_extract(self, bridge: Bridge, out: str, dry: bool, depth: int,
-                      password: str = "") -> None:
+                      password: str = "", force: bool = False) -> None:
         units = self.units
         if not units:
             bridge.log("尚未扫描，自动扫描一次", "mute")
@@ -806,12 +810,14 @@ class App:
             bridge.log("已设置解压密码", "mute")
         stats = extmod.extract_all(units, out, bridge, self.manifest, dry=dry,
                                    password=password or None,
-                                   flatten=bool(self.cfg.get("flatten", False)))
+                                   flatten=bool(self.cfg.get("flatten", False)),
+                                   force=force)
         self.q.put(("extract_stats", stats))
 
     def _after_extract(self, stats: dict) -> None:
         suffix = f" · 跳过已存在 {stats['skip_exists']}" if stats["skip_exists"] else ""
-        self._stats(f"OK {stats['done']} · FAIL {stats['fail']}{suffix}")
+        stale = f" · 重解 {stats['stale']}" if stats.get("stale") else ""
+        self._stats(f"OK {stats['done']} · FAIL {stats['fail']}{suffix}{stale}")
         if stats.get("done") and self._last_pwd:
             if self.pwdbook.remember(self._last_pwd):
                 self._append("mute", f"密码 {pwdb.mask(self._last_pwd)} 已加入记忆")

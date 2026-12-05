@@ -15,7 +15,7 @@ from .store import Manifest, make_key
 TMP_PREFIX = ".extract_tmp_"
 
 
-def plan(units: list[dict], out_root: str | Path) -> list[dict]:
+def plan(units: list[dict], out_root: str | Path, force: bool = False) -> list[dict]:
     """只算不干：给每个可处理项生成目标路径和预计占用。
 
     目标由扫描阶段算好的 target_rel 决定，天然保留「文件夹内套文件夹」的层级。
@@ -41,7 +41,7 @@ def plan(units: list[dict], out_root: str | Path) -> list[dict]:
                 "format": u.get("format") or "zip",
                 "volume": bool(u.get("volume")),
                 "volume_parts": u.get("volume_parts", 1),
-                "will": "skip_exists" if _nonempty(target) else "extract",
+                "will": "extract" if force else ("skip_exists" if _nonempty(target) else "extract"),
             }
         )
     return items
@@ -56,12 +56,13 @@ def extract_all(
     retry: int = 1,
     password: str | None = None,
     flatten: bool = False,
+    force: bool = False,
 ) -> dict:
     out_root = Path(out_root)
     if not dry:
         out_root.mkdir(parents=True, exist_ok=True)
 
-    items = plan(units, out_root)
+    items = plan(units, out_root, force)
     stats = {"total": len(items), "done": 0, "skip_exists": 0, "skip_done": 0, "fail": 0, "files": 0, "bytes": 0}
     total = len(items) or 1
 
@@ -73,12 +74,18 @@ def extract_all(
         except OSError:
             size, mtime = 0, 0.0
 
-        if manifest and manifest.status(str(arc), size, mtime) == "done":
-            stats["skip_done"] += 1
+        # 记录只是缓存，必须回看真实输出：用户可能已经把解压出来的东西删了。
+        if not force and manifest and manifest.status(str(arc), size, mtime) == "done":
+            if _has_files(Path(item["target"])):
+                stats["skip_done"] += 1
+                if bridge:
+                    bridge.log(f"[{idx}/{total}] 已解压过，跳过：{item['folder']}", "mute")
+                    bridge.progress(idx, total)
+                continue
             if bridge:
-                bridge.log(f"[{idx}/{total}] 已处理过，跳过：{item['folder']}", "mute")
-                bridge.progress(idx, total)
-            continue
+                bridge.log(f"[{idx}/{total}] 记录说做过，但输出已不在，重新解压：{item['folder']}",
+                           "warn")
+            stats["stale"] = stats.get("stale", 0) + 1
 
         if item["will"] == "skip_exists":
             stats["skip_exists"] += 1
@@ -105,7 +112,7 @@ def extract_all(
         for attempt in range(retry + 1):
             ok, note = _extract_one(arc, Path(item["target"]), item["encoding"],
                                     item.get("format", "zip"), password,
-                                    item.get("volume", False), flatten)
+                                    item.get("volume", False), flatten, force)
             if ok:
                 break
             # 密码、缺卷、损坏这类问题重试多少次都一样，别浪费一遍全量解压
@@ -148,7 +155,8 @@ def extract_all(
 def _extract_one(arc: Path, target: Path, encoding: str, fmt: str = "zip",
                  password: str | None = None,
                  is_volume: bool = False,
-                 flatten: bool = False) -> tuple[bool, object]:
+                 flatten: bool = False,
+                 merge: bool = False) -> tuple[bool, object]:
     started = time.time()
     tmp = target.parent / f"{TMP_PREFIX}{uuid.uuid4().hex[:8]}"
     if tmp.exists():
@@ -177,6 +185,11 @@ def _extract_one(arc: Path, target: Path, encoding: str, fmt: str = "zip",
         files = sum(1 for p in tmp.rglob("*") if p.is_file())
         if target.exists():
             if _nonempty(target):
+                if merge:
+                    _merge_into(tmp, target)
+                    shutil.rmtree(tmp, ignore_errors=True)
+                    return True, {"files": files, "dur": time.time() - started,
+                                  "renamed": renamed, "merged": True}
                 shutil.rmtree(tmp, ignore_errors=True)
                 return False, "目标目录已存在且非空"
             try:
@@ -340,6 +353,28 @@ def cleanup_tmp(out_root: str | Path) -> int:
             shutil.rmtree(p, ignore_errors=True)
             n += 1
     return n
+
+
+def _merge_into(tmp: Path, target: Path) -> None:
+    """把临时目录里的内容合并进已有目录，同名覆盖。"""
+    for src in list(tmp.rglob("*")):
+        rel = src.relative_to(tmp)
+        dst = target / rel
+        if src.is_dir():
+            dst.mkdir(parents=True, exist_ok=True)
+        else:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(src, dst)
+
+
+def _has_files(p: Path) -> bool:
+    """输出目录是否真的还有文件（只有空壳目录不算）。"""
+    try:
+        if not p.is_dir():
+            return False
+        return any(x.is_file() for x in p.rglob("*"))
+    except OSError:
+        return False
 
 
 def _nonempty(p: Path) -> bool:
