@@ -1,7 +1,9 @@
-"""合并模块：多个文件夹汇总到一个新目录，可选统一重编号。
+"""合并模块：把多个文件夹汇总成若干新文件夹。
 
-重编号按"文件夹顺序 + 夹内自然序"连续递增，所以文件夹顺序必须可控 ——
-面板里给了带序号的列表和上移/下移。
+三条规则：
+  1. 新文件夹默认叫「该组第一个来源文件夹的名字」；
+  2. 可勾选「按父目录分组」——同父目录一组一个输出，于是能一次生成多个新文件夹；
+  3. 可勾选「合并后删除来源」——文件搬走、空目录自动清掉，仍有残留的保留并告警。
 """
 
 from __future__ import annotations
@@ -24,8 +26,8 @@ class MergePanel(tk.Frame):
         super().__init__(parent, bg=T.PAPER)
         self.host = host
         self.scope: list[Path] = []
-        self.files: list[dict] = []
-        self.items: list[dict] = []
+        self.groups: list[dict] = []
+        self.counts: dict[str, int] = {}
 
         self.var_stats = tk.StringVar(value="")
         self.var_out = tk.StringVar(value=host.cfg.get("merge_out", ""))
@@ -33,20 +35,22 @@ class MergePanel(tk.Frame):
         self.var_prefix = tk.StringVar(value=host.cfg.get("merge_prefix", "合并"))
         self.var_start = tk.StringVar(value=str(host.cfg.get("merge_start", 1)))
         self.var_digits = tk.StringVar(value=str(host.cfg.get("merge_digits", 3)))
-        self.var_preview = tk.StringVar(value="")
+        self.var_group = tk.BooleanVar(value=bool(host.cfg.get("merge_group", True)))
+        self.var_purge = tk.BooleanVar(value=bool(host.cfg.get("merge_purge", True)))
         self.var_recursive = tk.BooleanVar(value=bool(host.cfg.get("merge_recursive", True)))
+        self.var_preview = tk.StringVar(value="")
 
         self._build()
         self.scope = [Path(p) for p in host.cfg.get("merge_scope", []) if Path(p).is_dir()]
         self._refresh_list()
-        self._paint_toggles()
+        self._paint()
         for v in (self.var_prefix, self.var_start, self.var_digits):
             v.trace_add("write", lambda *_: self._update_preview())
         self._update_preview()
 
     # ---------- 界面 ----------
     def _build(self) -> None:
-        T.micro(self, "SCOPE", "来源文件夹（序号即合并顺序）")
+        T.micro(self, "SCOPE", "来源文件夹（序号即合并顺序，预览后显示各自文件数）")
         lw = tk.Frame(self, bg=T.CARD, highlightthickness=1, highlightbackground=T.HAIR)
         lw.pack(fill="x", pady=(2, 0))
         self.lst = tk.Listbox(lw, height=4, bg=T.CARD, fg=T.INK, font=T.F_MONO_S,
@@ -67,10 +71,10 @@ class MergePanel(tk.Frame):
         self.b_up.pack(side="left", padx=(8, 0))
         self.b_down = T.btn(row, "↓ 下移", lambda: self.move(1), "ghost")
         self.b_down.pack(side="left", padx=(6, 0))
-        self.b_rec = T.btn(row, "", self.toggle_recursive, "ghost")
-        self.b_rec.pack(side="left", padx=(10, 0))
+        self.b_group = T.btn(row, "", self.toggle_group, "ghost")
+        self.b_group.pack(side="left", padx=(10, 0))
 
-        T.micro(self, "RENAME", "重命名（可选，按下列顺序连续编号）", pady=(10, 3))
+        T.micro(self, "RENAME", "重命名（可选，每组从头编号）", pady=(10, 3))
         r1 = tk.Frame(self, bg=T.PAPER)
         r1.pack(fill="x")
         self.b_rename = T.btn(r1, "", self.toggle_rename, "ghost")
@@ -78,34 +82,29 @@ class MergePanel(tk.Frame):
         tk.Label(r1, text="前缀", bg=T.PAPER, fg=T.INK3, font=T.F_S).pack(side="left", padx=(10, 4))
         pbox = tk.Frame(r1, bg=T.CARD, highlightthickness=1, highlightbackground=T.HAIR)
         pbox.pack(side="left")
-        self.e_prefix = tk.Entry(pbox, textvariable=self.var_prefix, width=12, relief="flat",
+        self.e_prefix = tk.Entry(pbox, textvariable=self.var_prefix, width=10, relief="flat",
                                  bg=T.CARD, fg=T.INK, insertbackground=T.INK,
                                  font=T.F_MONO_S, bd=0)
         self.e_prefix.pack(padx=5, pady=3)
-
-        r2 = tk.Frame(self, bg=T.PAPER)
-        r2.pack(fill="x", pady=(6, 0))
-        tk.Label(r2, text="起始编号", bg=T.PAPER, fg=T.INK3, font=T.F_S).pack(side="left", padx=(0, 4))
-        sbox = tk.Frame(r2, bg=T.CARD, highlightthickness=1, highlightbackground=T.HAIR)
+        tk.Label(r1, text="起始", bg=T.PAPER, fg=T.INK3, font=T.F_S).pack(side="left", padx=(10, 3))
+        sbox = tk.Frame(r1, bg=T.CARD, highlightthickness=1, highlightbackground=T.HAIR)
         sbox.pack(side="left")
-        self.e_start = tk.Entry(sbox, textvariable=self.var_start, width=5, justify="center",
+        self.e_start = tk.Entry(sbox, textvariable=self.var_start, width=4, justify="center",
                                 relief="flat", bg=T.CARD, fg=T.INK, insertbackground=T.INK,
                                 font=T.F_MONO_S, bd=0)
         self.e_start.pack(padx=4, pady=3)
-        tk.Label(r2, text="位数", bg=T.PAPER, fg=T.INK3, font=T.F_S).pack(side="left", padx=(10, 4))
-        wbox = tk.Frame(r2, bg=T.CARD, highlightthickness=1, highlightbackground=T.HAIR)
+        tk.Label(r1, text="位", bg=T.PAPER, fg=T.INK3, font=T.F_S).pack(side="left", padx=(6, 3))
+        wbox = tk.Frame(r1, bg=T.CARD, highlightthickness=1, highlightbackground=T.HAIR)
         wbox.pack(side="left")
         self.e_digits = tk.Entry(wbox, textvariable=self.var_digits, width=2, justify="center",
                                  relief="flat", bg=T.CARD, fg=T.INK, insertbackground=T.INK,
                                  font=T.F_MONO_S, bd=0)
         self.e_digits.pack(padx=4, pady=3)
-        tk.Label(r2, text="（如 1 起、3 位 → 001）", bg=T.PAPER, fg=T.INK3,
-                 font=T.F_S).pack(side="left", padx=(6, 0))
 
         tk.Label(self, textvariable=self.var_preview, bg=T.PAPER, fg=T.INK3, font=T.F_S,
                  anchor="w", justify="left", wraplength=404).pack(fill="x", pady=(5, 0))
 
-        T.micro(self, "OUTPUT", "目标文件夹", pady=(10, 3))
+        T.micro(self, "OUTPUT", "输出基准目录（新文件夹建在这里）", pady=(10, 3))
         obox = T.box(self)
         T.entry(obox, self.var_out)
         orow = tk.Frame(self, bg=T.PAPER)
@@ -114,6 +113,8 @@ class MergePanel(tk.Frame):
         self.b_out.pack(side="left")
         self.b_open = T.btn(orow, "打开目录", self.open_dir, "ghost")
         self.b_open.pack(side="left", padx=(8, 0))
+        self.b_purge = T.btn(orow, "", self.toggle_purge, "ghost")
+        self.b_purge.pack(side="left", padx=(10, 0))
 
         T.hair(self, pady=(10, 0))
 
@@ -128,20 +129,22 @@ class MergePanel(tk.Frame):
                  anchor="w").pack(fill="x", pady=(8, 0))
 
     # ---------- 开关 ----------
-    def _paint_toggles(self) -> None:
+    def _paint(self) -> None:
+        self.b_group.configure(text="[X] 按父目录分组" if self.var_group.get() else "[ ] 合成一个")
+        self.b_purge.configure(text="[X] 合并后删来源" if self.var_purge.get() else "[ ] 保留来源")
         self.b_rename.configure(text="[X] 重新编号" if self.var_rename.get() else "[ ] 重新编号")
-        self.b_rec.configure(text="[X] 含子文件夹" if self.var_recursive.get() else "[ ] 只当前层")
+
+    def toggle_group(self) -> None:
+        self.var_group.set(not self.var_group.get())
+        self._paint(); self._save(); self._update_preview()
+
+    def toggle_purge(self) -> None:
+        self.var_purge.set(not self.var_purge.get())
+        self._paint(); self._save()
 
     def toggle_rename(self) -> None:
         self.var_rename.set(not self.var_rename.get())
-        self._paint_toggles()
-        self._save()
-        self._update_preview()
-
-    def toggle_recursive(self) -> None:
-        self.var_recursive.set(not self.var_recursive.get())
-        self._paint_toggles()
-        self._save()
+        self._paint(); self._save(); self._update_preview()
 
     def _save(self) -> None:
         c = self.host.cfg
@@ -151,6 +154,8 @@ class MergePanel(tk.Frame):
         c["merge_prefix"] = self.var_prefix.get()
         c["merge_start"] = self._int(self.var_start, 1)
         c["merge_digits"] = self._int(self.var_digits, 3)
+        c["merge_group"] = self.var_group.get()
+        c["merge_purge"] = self.var_purge.get()
         c["merge_recursive"] = self.var_recursive.get()
         self.host.save_cfg()
 
@@ -163,18 +168,17 @@ class MergePanel(tk.Frame):
 
     def _update_preview(self) -> None:
         if not self.var_rename.get():
-            self.var_preview.set("不重命名：保留原文件名；同名会自动加 _2 后缀。")
+            self.var_preview.set("不重命名：保留原文件名，同名加 _2。")
             return
         pre = self.var_prefix.get().strip() or "文件"
         start = self._int(self.var_start, 1)
         digits = max(1, min(self._int(self.var_digits, 3), 8))
-        n = len(self.files)
+        n = len(self.groups[0]["items"]) if self.groups else 0
         if n:
-            last = start + n - 1
-            self.var_preview.set(f"示例：{pre}{start:0{digits}d}.* … {pre}{last:0{digits}d}.*"
-                                 f"（共 {n} 个，编号连续）")
+            self.var_preview.set(f"示例：{pre}{start:0{digits}d}.* … {pre}{start + n - 1:0{digits}d}.*"
+                                 f"（每组各自从 {start} 开始）")
         else:
-            self.var_preview.set(f"示例：{pre}{start:0{digits}d}.* …（先点 01 预览取文件数）")
+            self.var_preview.set(f"示例：{pre}{start:0{digits}d}.* …（先点 01 预览取数量）")
 
     # ---------- 范围 ----------
     def pick_scope(self) -> None:
@@ -194,18 +198,22 @@ class MergePanel(tk.Frame):
         if not seen:
             return
         self.scope = seen
-        self.files = []
-        self._refresh_list()
+        self.groups = []
+        self.counts = {}
         if not self.var_out.get().strip():
-            self.var_out.set(str(seen[0].parent / "合并输出"))
+            self.var_out.set(str(seen[0].parent))
+        self._refresh_list()
         self._save()
-        self.host.log("ok", f"合并来源已设定：{len(seen)} 个文件夹（按列表顺序）")
+        self.host.log("ok", f"来源已设定：{len(seen)} 个文件夹（按列表顺序）")
 
     def _refresh_list(self) -> None:
         self.lst.delete(0, "end")
         for i, p in enumerate(self.scope, 1):
-            self.lst.insert("end", f"{i:>2}. {p.name}")
-        self.var_stats.set(f"{len(self.scope)} SRC" if self.scope else "")
+            n = self.counts.get(p.name)
+            tail = f"  · {n} 个文件" if n else ""
+            self.lst.insert("end", f"{i:>2}. {p.name}{tail}")
+        if self.scope:
+            self.var_stats.set(f"{len(self.scope)} SRC · {len(self.groups)} GROUP")
 
     def move(self, delta: int) -> None:
         if not self.scope:
@@ -216,14 +224,14 @@ class MergePanel(tk.Frame):
         if not (0 <= j < len(self.scope)):
             return
         self.scope[i], self.scope[j] = self.scope[j], self.scope[i]
-        self.files = []
+        self.groups = []
         self._refresh_list()
         self.lst.selection_set(j)
         self._save()
         self._update_preview()
 
     def pick_out(self) -> None:
-        p = self.host.pick_dir("选择合并后的目标文件夹")
+        p = self.host.pick_dir("选择输出基准目录")
         if p:
             self.var_out.set(p)
             self._save()
@@ -245,94 +253,120 @@ class MergePanel(tk.Frame):
             self.host.confirm("缺少来源", ["还没有选择来源文件夹。",
                                           "请先点「选择文件夹」指定要汇总的文件夹。"], "知道了")
             return False
-        out = self.var_out.get().strip()
-        if not out:
-            self.host.confirm("缺少目标", ["请先指定目标文件夹。"], "知道了")
-            return False
-        bad = mgmod.check_target(out, self.scope)
-        if bad:
-            self.host.confirm("目录冲突", [bad, "", "换一个目标目录再试。"], "知道了")
+        if not self.var_out.get().strip():
+            self.host.confirm("缺少目标", ["请先指定输出基准目录。"], "知道了")
             return False
         return True
+
+    def _params(self) -> dict:
+        return {
+            "roots": [str(p) for p in self.scope],
+            "base": self.var_out.get().strip(),
+            "by_parent": self.var_group.get(),
+            "recursive": self.var_recursive.get(),
+            "rename": self.var_rename.get(),
+            "prefix": self.var_prefix.get().strip() or "文件",
+            "start": self._int(self.var_start, 1),
+            "digits": max(1, min(self._int(self.var_digits, 3), 8)),
+        }
 
     def do_preview(self) -> None:
         if not self._prepare():
             return
-        # 所有 Tk 变量都在主线程取好，工作线程只碰普通值
-        roots = [str(p) for p in self.scope]
-        rec = self.var_recursive.get()
-        out = self.var_out.get().strip()
-        rename = self.var_rename.get()
-        prefix = self.var_prefix.get().strip() or "文件"
-        start = self._int(self.var_start, 1)
-        digits = max(1, min(self._int(self.var_digits, 3), 8))
+        prm = self._params()
         self._save()
-        self.host.run("预览",
-                      lambda br: self._work_preview(br, roots, rec, out, rename,
-                                                    prefix, start, digits),
-                      self._after_preview)
+        self.host.run("预览", lambda br: self._work_preview(br, prm), self._after_preview)
 
-    def _work_preview(self, bridge, roots, recursive, out, rename, prefix, start, digits):
-        files = mgmod.collect_files(roots, recursive)
+    def _work_preview(self, bridge, prm):
+        groups = mgmod.plan_groups(prm["roots"], prm["base"], prm["by_parent"])
+        payload = []
         counts: dict[str, int] = {}
-        for f in files:
-            counts[f["folder"]] = counts.get(f["folder"], 0) + 1
-        for p in roots:
-            bridge.log(f"  {Path(p).name}：{counts.get(Path(p).name, 0)} 个文件", "info")
-        bridge.log(f"合计 {len(files)} 个文件 · "
-                   f"{sum(f['size'] for f in files) / 1048576:.1f} MB", "ok")
-        items = mgmod.plan(files, out, rename, prefix, start, digits)
-        report.write_csv(WORK / "reports" / "merge_plan.csv", items)
-        for it in items[:3]:
-            bridge.log(f"  {it['original']} → {it['name']}", "mute")
-        if len(items) > 3:
-            bridge.log(f"  … 共 {len(items)} 条，明细见 merge_plan.csv", "mute")
-        return (files, items)
+        total = 0
+        for g in groups:
+            files = mgmod.collect_files([str(r) for r in g["roots"]], prm["recursive"])
+            items = mgmod.plan(files, g["target"], prm["rename"], prm["prefix"],
+                               prm["start"], prm["digits"])
+            for f in files:
+                counts[f["folder"]] = counts.get(f["folder"], 0) + 1
+            payload.append({"group": g, "files": files, "items": items})
+            total += len(files)
+            bridge.log(f"[{g['name']}] {len(g['roots'])} 个来源 · {len(files)} 个文件", "info")
+            bridge.log(f"    → {g['target']}", "mute")
+            if items:
+                bridge.log(f"    {items[0]['original']} → {items[0]['name']}", "mute")
+        report.write_csv(WORK / "reports" / "merge_plan.csv",
+                         [it for p in payload for it in p["items"]])
+        bridge.log(f"合计 {len(groups)} 个新文件夹 · {total} 个文件", "ok")
+        return (payload, counts)
 
     def _after_preview(self, payload) -> None:
-        self.files, self.items = payload
-        self.var_stats.set(f"SRC {len(self.scope)} · FILES {len(self.files)}")
+        groups, counts = payload
+        self.groups = groups
+        self.counts = counts
+        self._refresh_list()
+        self.var_stats.set(f"SRC {len(self.scope)} · GROUP {len(self.groups)} · "
+                           f"FILES {sum(len(g['files']) for g in self.groups)}")
         self._update_preview()
 
     def do_merge(self) -> None:
         if not self._prepare():
             return
-        roots = [str(p) for p in self.scope]
-        rec = self.var_recursive.get()
-        out = self.var_out.get().strip()
-        rename = self.var_rename.get()
-        prefix = self.var_prefix.get().strip() or "文件"
-        start = self._int(self.var_start, 1)
-        digits = max(1, min(self._int(self.var_digits, 3), 8))
+        prm = self._params()
+        purge = self.var_purge.get()
         self._save()
 
-        files = self.files or mgmod.collect_files(roots, rec)
-        items = mgmod.plan(files, out, rename, prefix, start, digits)
-        lines = [f"将把 {len(items)} 个文件汇总到：", out, ""]
-        if rename:
-            lines.append(f"重命名为 {prefix}{start:0{digits}d}.扩展名 起，连续编号。")
-            lines.append(f"顺序：{' → '.join(p.name for p in self.scope[:4])}"
-                         + ("…" if len(self.scope) > 4 else ""))
-        else:
-            lines.append("保留原文件名，同名自动加 _2 后缀。")
-        if Path(out).exists() and any(Path(out).iterdir()):
-            lines.append("目标文件夹非空，同名文件会被覆盖。")
-        if not self.host.confirm("确认合并", lines, "开始合并"):
+        groups = mgmod.plan_groups(prm["roots"], prm["base"], prm["by_parent"])
+        lines = [f"将生成 {len(groups)} 个新文件夹：", ""]
+        for g in groups[:5]:
+            lines.append(str(g["target"]))
+        if len(groups) > 5:
+            lines.append("…")
+        if prm["rename"]:
+            lines += ["", f"重命名为 {prm['prefix']}{prm['start']:0{prm['digits']}d}.扩展名 起。"]
+        if purge:
+            lines += ["", "合并后会把搬空的来源文件夹删掉。"]
+        if not self.host.confirm("确认合并", lines, "开始合并", danger=purge):
             return
-        self.host.run("合并", lambda br: self._work_merge(br, items), self._after_merge)
+        self.host.run("合并", lambda br: self._work_merge(br, prm, purge), self._after_merge)
 
-    def _work_merge(self, bridge, items):
-        return mgmod.execute(items, bridge, move=False)
+    def _work_merge(self, bridge, prm, purge):
+        groups = mgmod.plan_groups(prm["roots"], prm["base"], prm["by_parent"])
+        stats = {"groups": 0, "done": 0, "fail": 0, "bytes": 0, "removed": 0, "kept": 0}
+        for g in groups:
+            files = mgmod.collect_files([str(r) for r in g["roots"]], prm["recursive"])
+            if not files:
+                bridge.log(f"[{g['name']}] 没有文件，跳过", "warn")
+                continue
+            items = mgmod.plan(files, g["target"], prm["rename"], prm["prefix"],
+                               prm["start"], prm["digits"])
+            st = mgmod.execute(items, bridge, move=purge)
+            stats["groups"] += 1
+            stats["done"] += st["done"]
+            stats["fail"] += st["fail"]
+            stats["bytes"] += st["bytes"]
+            bridge.log(f"[{g['name']}] {st['done']}/{st['total']} → {g['target']}", "ok")
+            if purge:
+                pr = mgmod.prune_empty([str(r) for r in g["roots"]],
+                                       keep=[str(g["target"])], bridge=bridge)
+                stats["removed"] += pr["removed"]
+                stats["kept"] += len(pr["kept"])
+        return stats
 
     def _after_merge(self, stats) -> None:
-        self.var_stats.set(f"OK {stats['done']} · FAIL {stats['fail']}")
+        self.groups = []
+        self.counts = {}
+        self._refresh_list()
+        extra = f" · 清空目录 {stats['removed']}" if stats.get("removed") else ""
+        kept = f" · 保留 {stats['kept']} 个（有残留）" if stats.get("kept") else ""
+        self.var_stats.set(f"GROUP {stats['groups']} · OK {stats['done']} · "
+                           f"FAIL {stats['fail']}{extra}{kept}")
         self.host.log("ok", f"已汇总 {stats['done']} 个文件 · "
                             f"{stats['bytes'] / 1048576:.1f} MB")
 
     # ---------- 启用态 ----------
     def widgets(self) -> list:
-        return [self.b_scope, self.b_up, self.b_down, self.b_rec, self.b_rename,
-                self.b_out, self.b_open, *self.b_preview, *self.b_merge]
+        return [self.b_scope, self.b_up, self.b_down, self.b_group, self.b_rename,
+                self.b_out, self.b_open, self.b_purge, *self.b_preview, *self.b_merge]
 
     def set_enabled(self, on: bool) -> None:
         T.set_enabled(self.widgets(), on)

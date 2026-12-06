@@ -85,6 +85,82 @@ def plan(files: list[dict], target: str | Path, rename: bool = False,
     return items
 
 
+def plan_groups(roots: list[str | Path], base_dir: str | Path,
+                by_parent: bool = True) -> list[dict]:
+    """把来源分组，每组产出一个新文件夹。
+
+    分组规则：同一父目录的算一组；组名取该组第一个来源文件夹的名字。
+    关闭分组时全部并成一组。
+    """
+    roots_p = [Path(r) for r in roots if Path(r).is_dir()]
+    if not roots_p:
+        return []
+
+    buckets: list[dict] = []
+    if by_parent:
+        index: dict[str, int] = {}
+        for r in roots_p:
+            key = str(r.parent).lower()
+            if key not in index:
+                index[key] = len(buckets)
+                buckets.append({"parent": r.parent, "roots": []})
+            buckets[index[key]]["roots"].append(r)
+    else:
+        buckets.append({"parent": Path(base_dir), "roots": roots_p})
+
+    base = Path(base_dir)
+    used: set[str] = set()
+    groups = []
+    for b in buckets:
+        first = b["roots"][0]
+        name = first.name
+        candidate = name
+        n = 2
+        while candidate.lower() in used:
+            candidate = f"{name}_{n}"
+            n += 1
+        used.add(candidate.lower())
+        groups.append({"parent": b["parent"], "roots": b["roots"],
+                       "target": base / candidate, "name": candidate})
+    return groups
+
+
+def prune_empty(roots: list[str | Path], keep: list[str | Path] | None = None,
+                bridge=None) -> dict:
+    """把已经搬空的来源文件夹删掉。还有文件残留的保留，并回报。"""
+    keep_set = {str(Path(k).resolve()).lower() for k in (keep or [])}
+    removed, kept = 0, []
+
+    for root in roots:
+        root_p = Path(root)
+        if not root_p.is_dir():
+            continue
+        if str(root_p.resolve()).lower() in keep_set:
+            continue
+        for cur, _dirs, _files in os.walk(root_p, topdown=False):
+            try:
+                Path(cur).rmdir()
+                removed += 1
+            except OSError:
+                pass
+        if root_p.exists():
+            kept.append(root_p)
+        else:
+            removed += 1
+
+    if bridge and kept:
+        for r in kept[:5]:
+            bridge.log(f"  {r.name} 里还有文件，未删除", "warn")
+    return {"removed": removed, "kept": [str(k) for k in kept]}
+
+
+def leftover_files(root: str | Path) -> int:
+    try:
+        return sum(1 for p in Path(root).rglob("*") if p.is_file())
+    except OSError:
+        return 0
+
+
 def check_target(target: str | Path, roots: list[str | Path]) -> str:
     """返回空串表示可用，否则是拒绝理由。"""
     t = Path(target).resolve()
@@ -107,6 +183,10 @@ def execute(items: list[dict], bridge=None, move: bool = False) -> dict:
     for idx, it in enumerate(items, 1):
         dst = Path(it["dst"])
         try:
+            if Path(it["src"]).resolve() == dst.resolve():
+                stats["done"] += 1        # 原地合并：文件已经就位
+                stats["bytes"] += it.get("size", 0)
+                continue
             dst.parent.mkdir(parents=True, exist_ok=True)
             if move:
                 shutil.move(it["src"], dst)
