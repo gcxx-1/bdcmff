@@ -37,7 +37,7 @@ DEFAULTS = {
     "clean_scope": [], "clean_rules": "*.html\n*.url\n298.jpg", "clean_recursive": True,
     "merge_scope": [], "merge_out": "", "merge_rename": False, "merge_prefix": "合并",
     "merge_start": 1, "merge_digits": 3, "merge_recursive": True,
-    "merge_group": True, "merge_purge": True,
+    "merge_group": True, "merge_purge": True, "shell_menu": True,
     "topmost": True, "geometry": "",
 }
 
@@ -84,6 +84,12 @@ class App:
         self._place()
         self._poll()
         self.log("mute", "模块已分开：解压 与 清理 各自独立范围与规则")
+        if self.cfg.get("shell_menu", True):
+            from engine import shellmenu
+            # 每次都重写一遍：程序换目录后右键命令也能自动指向新位置
+            ok, msg = shellmenu.register(BASE / "app.py")
+            if not ok:
+                self.log("warn", msg)
 
     # ================= 界面 =================
     def _build(self) -> None:
@@ -315,6 +321,21 @@ class App:
             pass
 
     # ================= 宿主接口（面板调用） =================
+    def absorb(self, paths) -> None:
+        """把资源管理器右键传来的文件夹加入合并来源。"""
+        panel = self.panels["merge"]
+        n = panel.append_scope([Path(p) for p in paths], note=False)
+        self.show_tab("merge")
+        try:
+            self.root.lift()
+            self.root.focus_force()
+        except tk.TclError:
+            pass
+        if n:
+            self.log("ok", f"来自资源管理器：加入 {n} 个文件夹（共 {len(panel.scope)} 个）")
+        else:
+            self.log("warn", "这些文件夹已经在来源列表里了")
+
     def confirm(self, title: str, lines: list, ok_text: str = "确定",
                 danger: bool = False) -> bool:
         return bool(Confirm(self.root, title, lines, ok_text, danger).show())
@@ -414,13 +435,26 @@ class App:
 
 def main() -> None:
     T.dpi()
-    if "--selftest" in sys.argv:
+    argv = sys.argv[1:]
+
+    if "--unregister-shell" in argv:
+        from engine import shellmenu
+        print(shellmenu.unregister()[1])
+        return
+
+    if "--selftest" in argv:
         app = App()
         app.root.after(1400, app.root.destroy)
         app.root.mainloop()
         print("selftest ok")
         return
-    App().run_loop()
+
+    incoming = [argv[i + 1] for i, a in enumerate(argv)
+                if a == "--add" and i + 1 < len(argv)]
+    app = App()
+    if incoming:
+        app.root.after(150, lambda: app.absorb(incoming))
+    app.run_loop()
 
 
 if __name__ == "__main__":

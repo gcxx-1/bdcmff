@@ -67,11 +67,18 @@ class MergePanel(tk.Frame):
         row.pack(fill="x", pady=(6, 0))
         self.b_scope = T.btn(row, "选择文件夹", self.pick_scope, "line")
         self.b_scope.pack(side="left")
-        self.b_up = T.btn(row, "↑ 上移", lambda: self.move(-1), "ghost")
-        self.b_up.pack(side="left", padx=(8, 0))
-        self.b_down = T.btn(row, "↓ 下移", lambda: self.move(1), "ghost")
+        self.b_grab = T.btn(row, "抓取资源管理器", self.grab_explorer, "ghost")
+        self.b_grab.pack(side="left", padx=(8, 0))
+        self.b_remove = T.btn(row, "移除选中", self.remove_selected, "ghost")
+        self.b_remove.pack(side="left", padx=(6, 0))
+
+        row2 = tk.Frame(self, bg=T.PAPER)
+        row2.pack(fill="x", pady=(6, 0))
+        self.b_up = T.btn(row2, "↑ 上移", lambda: self.move(-1), "ghost")
+        self.b_up.pack(side="left")
+        self.b_down = T.btn(row2, "↓ 下移", lambda: self.move(1), "ghost")
         self.b_down.pack(side="left", padx=(6, 0))
-        self.b_group = T.btn(row, "", self.toggle_group, "ghost")
+        self.b_group = T.btn(row2, "", self.toggle_group, "ghost")
         self.b_group.pack(side="left", padx=(10, 0))
 
         T.micro(self, "RENAME", "重命名（可选，每组从头编号）", pady=(10, 3))
@@ -200,11 +207,59 @@ class MergePanel(tk.Frame):
         self.scope = seen
         self.groups = []
         self.counts = {}
-        if not self.var_out.get().strip():
-            self.var_out.set(str(seen[0].parent))
+        # 输出基准目录默认与来源文件夹同目录
+        self.var_out.set(str(seen[0].parent))
         self._refresh_list()
         self._save()
         self.host.log("ok", f"来源已设定：{len(seen)} 个文件夹（按列表顺序）")
+        self.host.log("mute", f"输出基准目录：{self.var_out.get()}")
+
+    def append_scope(self, paths, note: bool = True) -> int:
+        """把外部给的文件夹追加进来源（去重）。"""
+        added = 0
+        for p in paths:
+            p = Path(p)
+            if p.is_file():
+                p = p.parent
+            if p.is_dir() and p not in self.scope:
+                self.scope.append(p)
+                added += 1
+        if added:
+            self.groups = []
+            self.counts = {}
+            if not self.var_out.get().strip():
+                self.var_out.set(str(self.scope[0].parent))
+            self._refresh_list()
+            self._save()
+            if note:
+                self.host.log("ok", f"已加入 {added} 个文件夹（共 {len(self.scope)} 个）")
+        return added
+
+    def grab_explorer(self) -> None:
+        from engine import explorer
+        paths, why = explorer.selected_folders()
+        if not paths:
+            self.host.confirm("没取到文件夹", [why or "先在资源管理器里选中文件夹。"], "知道了")
+            return
+        n = self.append_scope(paths)
+        if n == 0:
+            self.host.log("warn", "这些文件夹已经在来源列表里了")
+        else:
+            self.host.log("mute", "来源：" + "、".join(p.name for p in paths[:4]))
+
+    def remove_selected(self) -> None:
+        sel = self.lst.curselection()
+        if not sel or not self.scope:
+            self.host.log("warn", "先在上面的列表里点一项，再移除")
+            return
+        i = min(sel[0], len(self.scope) - 1)
+        name = self.scope[i].name
+        del self.scope[i]
+        self.groups = []
+        self.counts = {}
+        self._refresh_list()
+        self._save()
+        self.host.log("mute", f"已从来源移除：{name}（剩 {len(self.scope)} 个）")
 
     def _refresh_list(self) -> None:
         self.lst.delete(0, "end")
@@ -365,7 +420,8 @@ class MergePanel(tk.Frame):
 
     # ---------- 启用态 ----------
     def widgets(self) -> list:
-        return [self.b_scope, self.b_up, self.b_down, self.b_group, self.b_rename,
+        return [self.b_scope, self.b_grab, self.b_remove, self.b_up, self.b_down,
+                self.b_group, self.b_rename,
                 self.b_out, self.b_open, self.b_purge, *self.b_preview, *self.b_merge]
 
     def set_enabled(self, on: bool) -> None:
