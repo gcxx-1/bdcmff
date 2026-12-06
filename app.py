@@ -23,17 +23,20 @@ from ui import theme as T
 from ui.dialog import Confirm, filedialog_dir, pick_folders
 from ui.panel_clean import CleanPanel
 from ui.panel_extract import ExtractPanel
+from ui.panel_merge import MergePanel
 
 CONFIG_PATH = BASE / "config.json"
 WORK = BASE / "_work"
 
-W_EXP, H_EXP = 468, 742
+W_EXP, H_EXP = 468, 802
 W_MIN, H_MIN = 306, 46
 
 DEFAULTS = {
     "scope": [], "base": "", "out": "", "depth": 3,
     "flatten": False, "layout": "flat",
     "clean_scope": [], "clean_rules": "*.html\n*.url\n298.jpg", "clean_recursive": True,
+    "merge_scope": [], "merge_out": "", "merge_rename": False, "merge_prefix": "合并",
+    "merge_start": 1, "merge_digits": 3, "merge_recursive": True,
     "topmost": True, "geometry": "",
 }
 
@@ -99,7 +102,8 @@ class App:
         self.tabs = tk.Frame(body, bg=T.PAPER)
         self.tabs.grid(row=0, column=0, sticky="ew", padx=18, pady=(8, 0))
         self.tab_btns = {}
-        for key, zh, en in (("extract", "解压", "EXTRACT"), ("clean", "清理", "CLEAN")):
+        for key, zh, en in (("extract", "解压", "EXTRACT"), ("clean", "清理", "CLEAN"),
+                            ("merge", "合并", "MERGE")):
             f = tk.Frame(self.tabs, bg=T.PAPER, cursor="hand2")
             f.pack(side="left", padx=(0, 22))
             lab = tk.Label(f, text=zh, bg=T.PAPER, fg=T.INK3, font=T.F_H2)
@@ -120,6 +124,7 @@ class App:
         self.panels = {
             "extract": ExtractPanel(self.stack, self),
             "clean": CleanPanel(self.stack, self),
+            "merge": MergePanel(self.stack, self),
         }
         self.current = None
 
