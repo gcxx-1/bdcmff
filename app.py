@@ -28,7 +28,7 @@ from ui.panel_merge import MergePanel
 CONFIG_PATH = BASE / "config.json"
 WORK = BASE / "_work"
 
-W_EXP, H_EXP = 468, 802
+W_EXP, H_EXP = 468, 858
 W_MIN, H_MIN = 306, 46
 
 DEFAULTS = {
@@ -300,6 +300,7 @@ class App:
                                      ["当前仍有任务在跑。", "确定中断并退出？"], "退出").show():
             return
         self.cfg["geometry"] = self.root.geometry()
+        self.cfg["merge_scope"] = []      # 合并来源不跨会话保留
         self.save_cfg()
         self.root.destroy()
 

@@ -8,6 +8,7 @@ from pathlib import Path
 from engine import extract as extmod
 from engine import report, scan as scanmod
 from ui import theme as T
+from ui.source_box import SourceBox
 
 WORK = Path(__file__).resolve().parent.parent / "_work"
 
@@ -19,42 +20,39 @@ class ExtractPanel(tk.Frame):
     def __init__(self, parent, host):
         super().__init__(parent, bg=T.PAPER)
         self.host = host
-        self.scope: list[Path] = []
         self.units: list[dict] = []
         self._last_pwd = ""
 
-        self.var_scope = tk.StringVar(value="")
         self.var_out = tk.StringVar(value=host.cfg.get("out", ""))
         self.var_depth = tk.StringVar(value=str(host.cfg.get("depth", 3)))
         self.var_pwd = tk.StringVar(value="")
         self.var_stats = tk.StringVar(value="")
 
         self._build()
-        self.scope = [Path(p) for p in host.cfg.get("scope", []) if Path(p).is_dir()]
-        self.refresh_scope()
+        self.src.set_scope([Path(p) for p in host.cfg.get("scope", []) if Path(p).is_dir()])
         self.var_depth.trace_add("write", self._on_depth_change)
         self._fill_pwd()
 
     # ---------- 界面 ----------
     def _build(self) -> None:
-        T.micro(self, "SCOPE", "扫描范围")
-        tk.Label(self, textvariable=self.var_scope, bg=T.PAPER, fg=T.INK2, font=T.F_BODY,
-                 anchor="w", justify="left", wraplength=404).pack(fill="x", pady=(2, 0))
+        self.src = SourceBox(self, self.host, "扫描范围", height=3, order=False,
+                             on_change=self._scope_changed)
+        self.src.pack(fill="x")
 
-        row = tk.Frame(self, bg=T.PAPER)
-        row.pack(fill="x", pady=(6, 0))
-        self.b_scope = T.btn(row, "选择范围", self.pick_scope, "line")
-        self.b_scope.pack(side="left")
-        tk.Label(row, text="深度", bg=T.PAPER, fg=T.INK3, font=T.F_S).pack(side="left", padx=(12, 4))
-        dbox = tk.Frame(row, bg=T.CARD, highlightthickness=1, highlightbackground=T.HAIR)
-        dbox.pack(side="left")
+        drow = tk.Frame(self, bg=T.PAPER)
+        drow.pack(fill="x", pady=(6, 0))
+        tk.Label(drow, text="深度", bg=T.PAPER, fg=T.INK3, font=T.F_S).pack(side="left")
+        dbox = tk.Frame(drow, bg=T.CARD, highlightthickness=1, highlightbackground=T.HAIR)
+        dbox.pack(side="left", padx=(6, 0))
         self.e_depth = tk.Entry(dbox, textvariable=self.var_depth, width=3, justify="center",
                                 relief="flat", bg=T.CARD, fg=T.INK, insertbackground=T.INK,
                                 font=T.F_MONO_S, bd=0)
         self.e_depth.pack(padx=5, pady=3)
-        tk.Label(row, text="层", bg=T.PAPER, fg=T.INK3, font=T.F_S).pack(side="left", padx=(4, 0))
+        tk.Label(drow, text="层", bg=T.PAPER, fg=T.INK3, font=T.F_S).pack(side="left", padx=(4, 0))
         self.e_depth.bind("<FocusOut>", self.commit_depth)
         self.e_depth.bind("<Return>", self.commit_depth)
+        tk.Label(drow, text="（1 = 只看当前文件夹）", bg=T.PAPER, fg=T.INK3,
+                 font=T.F_S).pack(side="left", padx=(8, 0))
 
         T.micro(self, "OUTPUT", "输出目录", pady=(10, 3))
         obox = T.box(self)
@@ -92,50 +90,23 @@ class ExtractPanel(tk.Frame):
                  anchor="w").pack(fill="x", pady=(8, 0))
 
     # ---------- 范围 ----------
-    def refresh_scope(self) -> None:
-        if not self.scope:
-            self.var_scope.set("未选择 · 点「选择范围」调出系统选择框，可 Ctrl / Shift 多选")
-            return
-        names = [p.name for p in self.scope]
-        head = "、".join(names[:4]) + ("…" if len(names) > 4 else "")
-        self.var_scope.set(f"{len(self.scope)} 个文件夹 · {head}")
+    def _scope_changed(self) -> None:
+        self.units = []
+        self.host.cfg["scope"] = [str(p) for p in self.scope]
+        if self.scope and not self.var_out.get().strip():
+            self.var_out.set(str(self.scope[0].parent))
+            self.host.cfg["out"] = self.var_out.get()
+        self.host.save_cfg()
 
-    def pick_scope(self) -> None:
-        base = self.host.cfg.get("base") or (str(self.scope[0].parent) if self.scope else "")
-        picked = self.host.pick_folders("选择要解压的文件夹（可多选）")
-        if picked is None:
-            self.host.log("warn", "原生选择器不可用，改用基准目录 + 自动收录")
-            p = self.host.pick_dir("选择基准目录（自动收录其中含压缩包的文件夹）")
-            if not p:
-                return
-            found = scanmod.discover(p, self._depth())
-            if not found:
-                self.host.log("err", f"{p} 下没找到压缩包")
-                return
-            picked = [Path(it["path"]) for it in found]
-        elif not picked:
-            return
-        self.apply_scope(picked)
+    @property
+    def scope(self) -> list[Path]:
+        return self.src.scope
+
+    def append_scope(self, paths, note: bool = True) -> int:
+        return self.src.append(paths, note)
 
     def apply_scope(self, picked) -> None:
-        seen: list[Path] = []
-        for p in picked:
-            p = Path(p)
-            if p.is_dir() and p not in seen:
-                seen.append(p)
-        if not seen:
-            return
-        self.scope = seen
-        self.units = []
-        self.host.cfg["scope"] = [str(p) for p in seen]
-        self.host.cfg["base"] = str(seen[0].parent)
-        if not self.var_out.get().strip():
-            self.var_out.set(str(seen[0].parent / "输出"))
-            self.host.cfg["out"] = self.var_out.get()
-        self.refresh_scope()
-        self.var_stats.set("")
-        self.host.save_cfg()
-        self.host.log("ok", f"解压范围已设定：{len(seen)} 个文件夹")
+        self.src.set_scope(picked)
 
     # ---------- 参数 ----------
     def _on_depth_change(self, *_a) -> None:
@@ -337,11 +308,12 @@ class ExtractPanel(tk.Frame):
 
     # ---------- 状态 ----------
     def widgets(self) -> list:
-        return [self.b_scope, self.b_out, self.b_open, self.b_pwd_mem, self.b_pwd_eye,
+        return [self.b_out, self.b_open, self.b_pwd_mem, self.b_pwd_eye,
                 *self.b_scan, *self.b_ext]
 
     def set_enabled(self, on: bool) -> None:
         T.set_enabled(self.widgets(), on)
+        self.src.set_enabled(on)
         for wid in (self.e_depth, self.e_pwd):
             try:
                 wid.configure(state="normal" if on else "disabled")

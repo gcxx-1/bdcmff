@@ -11,6 +11,7 @@ from pathlib import Path
 from engine import delete as delmod
 from engine import report, scan as scanmod
 from ui import theme as T
+from ui.source_box import SourceBox
 
 WORK = Path(__file__).resolve().parent.parent / "_work"
 DEFAULT_RULES = "*.html\n*.url\n298.jpg"
@@ -23,28 +24,24 @@ class CleanPanel(tk.Frame):
     def __init__(self, parent, host):
         super().__init__(parent, bg=T.PAPER)
         self.host = host
-        self.scope: list[Path] = []
         self.cands: list[dict] = []
 
-        self.var_scope = tk.StringVar(value="")
         self.var_stats = tk.StringVar(value="")
         self.var_recursive = tk.BooleanVar(value=bool(host.cfg.get("clean_recursive", True)))
 
         self._build()
-        self.scope = [Path(p) for p in host.cfg.get("clean_scope", []) if Path(p).is_dir()]
-        self.refresh_scope()
+        self.src.set_scope([Path(p) for p in host.cfg.get("clean_scope", []) if Path(p).is_dir()])
 
     # ---------- 界面 ----------
     def _build(self) -> None:
-        T.micro(self, "SCOPE", "清理范围")
-        tk.Label(self, textvariable=self.var_scope, bg=T.PAPER, fg=T.INK2, font=T.F_BODY,
-                 anchor="w", justify="left", wraplength=404).pack(fill="x", pady=(2, 0))
-        row = tk.Frame(self, bg=T.PAPER)
-        row.pack(fill="x", pady=(6, 0))
-        self.b_scope = T.btn(row, "选择范围", self.pick_scope, "line")
-        self.b_scope.pack(side="left")
-        self.b_toggle = T.btn(row, "", self.toggle_recursive, "ghost")
-        self.b_toggle.pack(side="left", padx=(10, 0))
+        self.src = SourceBox(self, self.host, "清理范围", height=3, order=False,
+                             on_change=self._scope_changed)
+        self.src.pack(fill="x")
+
+        ropt = tk.Frame(self, bg=T.PAPER)
+        ropt.pack(fill="x", pady=(6, 0))
+        self.b_toggle = T.btn(ropt, "", self.toggle_recursive, "ghost")
+        self.b_toggle.pack(side="left")
         self._paint_toggle()
 
         T.micro(self, "PATTERN", "要删的文件（每行一个，可用 * 通配）", pady=(10, 3))
@@ -91,41 +88,34 @@ class CleanPanel(tk.Frame):
         return delmod.parse_rules(self.txt.get("1.0", "end"))
 
     # ---------- 范围 ----------
-    def refresh_scope(self) -> None:
-        if not self.scope:
-            self.var_scope.set("未选择 · 点「选择范围」指定要清理的文件夹（可多选）")
-            return
-        names = [p.name for p in self.scope]
-        head = "、".join(names[:4]) + ("…" if len(names) > 4 else "")
-        self.var_scope.set(f"{len(self.scope)} 个文件夹 · {head}")
+    @property
+    def scope(self) -> list[Path]:
+        return self.src.scope
 
-    def pick_scope(self) -> None:
-        picked = self.host.pick_folders("选择要清理的文件夹（可多选）")
-        if picked is None:
-            self.host.log("warn", "原生选择器不可用，改用单目录选择")
-            p = self.host.pick_dir("选择要清理的基准目录")
-            if not p:
-                return
-            picked = [Path(p)]
-        elif not picked:
-            return
-        self.apply_scope(picked)
+    def _scope_changed(self) -> None:
+        self.cands = []
+        self.host.cfg["clean_scope"] = [str(p) for p in self.scope]
+        self.host.save_cfg()
 
     def apply_scope(self, picked) -> None:
-        seen: list[Path] = []
-        for p in picked:
-            p = Path(p)
-            if p.is_dir() and p not in seen:
-                seen.append(p)
-        if not seen:
-            return
-        self.scope = seen
-        self.cands = []
-        self.host.cfg["clean_scope"] = [str(p) for p in seen]
-        self.refresh_scope()
-        self.var_stats.set("")
+        self.src.set_scope(picked)
+
+    def _paint_toggle(self) -> None:
+        on = self.var_recursive.get()
+        self.b_toggle.configure(text=("[X] 含子文件夹" if on else "[ ] 只当前层"))
+
+    def toggle_recursive(self) -> None:
+        self.var_recursive.set(not self.var_recursive.get())
+        self._paint_toggle()
+        self.host.cfg["clean_recursive"] = self.var_recursive.get()
         self.host.save_cfg()
-        self.host.log("ok", f"清理范围已设定：{len(seen)} 个文件夹")
+
+    def _save_rules(self, _e=None) -> None:
+        self.host.cfg["clean_rules"] = self.txt.get("1.0", "end").strip()
+        self.host.save_cfg()
+
+    def rules(self) -> list[str]:
+        return delmod.parse_rules(self.txt.get("1.0", "end"))
 
     # ---------- 动作 ----------
     def _prepare(self) -> bool:
@@ -197,10 +187,11 @@ class CleanPanel(tk.Frame):
 
     # ---------- 状态 ----------
     def widgets(self) -> list:
-        return [self.b_scope, self.b_toggle, *self.b_preview, *self.b_del]
+        return [self.b_toggle, *self.b_preview, *self.b_del]
 
     def set_enabled(self, on: bool) -> None:
         T.set_enabled(self.widgets(), on)
+        self.src.set_enabled(on)
         try:
             self.txt.configure(state="normal" if on else "disabled")
         except tk.TclError:

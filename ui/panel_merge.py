@@ -14,6 +14,7 @@ from pathlib import Path
 from engine import merge as mgmod
 from engine import report
 from ui import theme as T
+from ui.source_box import SourceBox
 
 WORK = Path(__file__).resolve().parent.parent / "_work"
 
@@ -25,7 +26,6 @@ class MergePanel(tk.Frame):
     def __init__(self, parent, host):
         super().__init__(parent, bg=T.PAPER)
         self.host = host
-        self.scope: list[Path] = []
         self.groups: list[dict] = []
         self.counts: dict[str, int] = {}
 
@@ -41,8 +41,7 @@ class MergePanel(tk.Frame):
         self.var_preview = tk.StringVar(value="")
 
         self._build()
-        self.scope = [Path(p) for p in host.cfg.get("merge_scope", []) if Path(p).is_dir()]
-        self._refresh_list()
+        self.src.set_scope([Path(p) for p in host.cfg.get("merge_scope", []) if Path(p).is_dir()])
         self._paint()
         for v in (self.var_prefix, self.var_start, self.var_digits):
             v.trace_add("write", lambda *_: self._update_preview())
@@ -50,35 +49,11 @@ class MergePanel(tk.Frame):
 
     # ---------- 界面 ----------
     def _build(self) -> None:
-        T.micro(self, "SCOPE", "来源文件夹（序号即合并顺序，预览后显示各自文件数）")
-        lw = tk.Frame(self, bg=T.CARD, highlightthickness=1, highlightbackground=T.HAIR)
-        lw.pack(fill="x", pady=(2, 0))
-        self.lst = tk.Listbox(lw, height=4, bg=T.CARD, fg=T.INK, font=T.F_MONO_S,
-                              relief="flat", bd=0, highlightthickness=0,
-                              activestyle="none", exportselection=False, selectmode="browse",
-                              selectbackground=T.PAPER2, selectforeground=T.INK)
-        sb = tk.Scrollbar(lw, width=9, command=self.lst.yview, relief="flat", borderwidth=0,
-                          troughcolor=T.CARD, bg=T.HAIR2, activebackground=T.HAIR)
-        self.lst.configure(yscrollcommand=sb.set)
-        sb.pack(side="right", fill="y")
-        self.lst.pack(side="left", fill="both", expand=True)
+        self.src = SourceBox(self, self.host, "来源文件夹", height=3, order=True,
+                             on_change=self._scope_changed)
+        self.src.pack(fill="x")
 
-        row = tk.Frame(self, bg=T.PAPER)
-        row.pack(fill="x", pady=(6, 0))
-        self.b_scope = T.btn(row, "选择文件夹", self.pick_scope, "line")
-        self.b_scope.pack(side="left")
-        self.b_grab = T.btn(row, "抓取资源管理器", self.grab_explorer, "ghost")
-        self.b_grab.pack(side="left", padx=(8, 0))
-        self.b_remove = T.btn(row, "移除选中", self.remove_selected, "ghost")
-        self.b_remove.pack(side="left", padx=(6, 0))
-
-        row2 = tk.Frame(self, bg=T.PAPER)
-        row2.pack(fill="x", pady=(6, 0))
-        self.b_up = T.btn(row2, "↑ 上移", lambda: self.move(-1), "ghost")
-        self.b_up.pack(side="left")
-        self.b_down = T.btn(row2, "↓ 下移", lambda: self.move(1), "ghost")
-        self.b_down.pack(side="left", padx=(6, 0))
-        self.b_group = T.btn(row2, "", self.toggle_group, "ghost")
+        self.b_group = T.btn(self.src.row2, "", self.toggle_group, "ghost")
         self.b_group.pack(side="left", padx=(10, 0))
 
         T.micro(self, "RENAME", "重命名（可选，每组从头编号）", pady=(10, 3))
@@ -188,102 +163,38 @@ class MergePanel(tk.Frame):
             self.var_preview.set(f"示例：{pre}{start:0{digits}d}.* …（先点 01 预览取数量）")
 
     # ---------- 范围 ----------
-    def pick_scope(self) -> None:
-        picked = self.host.pick_folders("按顺序选择要合并的文件夹（可多选）")
-        if picked is None:
-            p = self.host.pick_dir("选择要合并的文件夹")
-            if not p:
-                return
-            picked = [Path(p)]
-        elif not picked:
-            return
-        seen: list[Path] = []
-        for p in picked:
-            p = Path(p)
-            if p.is_dir() and p not in seen:
-                seen.append(p)
-        if not seen:
-            return
-        self.scope = seen
+    @property
+    def scope(self) -> list[Path]:
+        return self.src.scope
+
+    def _scope_changed(self) -> None:
+        """来源一变，分组失效；输出基准目录始终跟随首个来源所在目录。"""
         self.groups = []
         self.counts = {}
-        # 输出基准目录默认与来源文件夹同目录
-        self.var_out.set(str(seen[0].parent))
-        self._refresh_list()
+        if self.scope:
+            self.var_out.set(str(self.scope[0].parent))
+        self.host.cfg["merge_scope"] = [str(p) for p in self.scope]
         self._save()
-        self.host.log("ok", f"来源已设定：{len(seen)} 个文件夹（按列表顺序）")
-        self.host.log("mute", f"输出基准目录：{self.var_out.get()}")
+        self._sync_stats()
+        self._update_preview()
 
-    def append_scope(self, paths, note: bool = True) -> int:
-        """把外部给的文件夹追加进来源（去重）。"""
-        added = 0
-        for p in paths:
-            p = Path(p)
-            if p.is_file():
-                p = p.parent
-            if p.is_dir() and p not in self.scope:
-                self.scope.append(p)
-                added += 1
-        if added:
-            self.groups = []
-            self.counts = {}
-            if not self.var_out.get().strip():
-                self.var_out.set(str(self.scope[0].parent))
-            self._refresh_list()
-            self._save()
-            if note:
-                self.host.log("ok", f"已加入 {added} 个文件夹（共 {len(self.scope)} 个）")
-        return added
-
-    def grab_explorer(self) -> None:
-        from engine import explorer
-        paths, why = explorer.selected_folders()
-        if not paths:
-            self.host.confirm("没取到文件夹", [why or "先在资源管理器里选中文件夹。"], "知道了")
-            return
-        n = self.append_scope(paths)
-        if n == 0:
-            self.host.log("warn", "这些文件夹已经在来源列表里了")
-        else:
-            self.host.log("mute", "来源：" + "、".join(p.name for p in paths[:4]))
-
-    def remove_selected(self) -> None:
-        sel = self.lst.curselection()
-        if not sel or not self.scope:
-            self.host.log("warn", "先在上面的列表里点一项，再移除")
-            return
-        i = min(sel[0], len(self.scope) - 1)
-        name = self.scope[i].name
-        del self.scope[i]
-        self.groups = []
-        self.counts = {}
-        self._refresh_list()
-        self._save()
-        self.host.log("mute", f"已从来源移除：{name}（剩 {len(self.scope)} 个）")
-
-    def _refresh_list(self) -> None:
-        self.lst.delete(0, "end")
-        for i, p in enumerate(self.scope, 1):
-            n = self.counts.get(p.name)
-            tail = f"  · {n} 个文件" if n else ""
-            self.lst.insert("end", f"{i:>2}. {p.name}{tail}")
+    def _sync_stats(self) -> None:
         if self.scope:
             self.var_stats.set(f"{len(self.scope)} SRC · {len(self.groups)} GROUP")
+        else:
+            self.var_stats.set("")
+
+    def append_scope(self, paths, note: bool = True) -> int:
+        return self.src.append(paths, note)
+
+    def apply_scope(self, picked) -> None:
+        self.src.set_scope(picked)
 
     def move(self, delta: int) -> None:
-        if not self.scope:
-            return
-        sel = self.lst.curselection()
-        i = sel[0] if sel else 0
-        j = i + delta
-        if not (0 <= j < len(self.scope)):
-            return
-        self.scope[i], self.scope[j] = self.scope[j], self.scope[i]
-        self.groups = []
-        self._refresh_list()
-        self.lst.selection_set(j)
-        self._save()
-        self._update_preview()
+        self.src.move(delta)
+
+    def set_counts(self, counts: dict[str, int]) -> None:
+        self.src.set_counts(counts)
 
     def pick_out(self) -> None:
         p = self.host.pick_dir("选择输出基准目录")
@@ -358,7 +269,7 @@ class MergePanel(tk.Frame):
         groups, counts = payload
         self.groups = groups
         self.counts = counts
-        self._refresh_list()
+        self.src.set_counts(counts)      # 只刷新显示，不触发 on_change
         self.var_stats.set(f"SRC {len(self.scope)} · GROUP {len(self.groups)} · "
                            f"FILES {sum(len(g['files']) for g in self.groups)}")
         self._update_preview()
@@ -410,7 +321,7 @@ class MergePanel(tk.Frame):
     def _after_merge(self, stats) -> None:
         self.groups = []
         self.counts = {}
-        self._refresh_list()
+        self.src.refresh()
         extra = f" · 清空目录 {stats['removed']}" if stats.get("removed") else ""
         kept = f" · 保留 {stats['kept']} 个（有残留）" if stats.get("kept") else ""
         self.var_stats.set(f"GROUP {stats['groups']} · OK {stats['done']} · "
@@ -420,18 +331,15 @@ class MergePanel(tk.Frame):
 
     # ---------- 启用态 ----------
     def widgets(self) -> list:
-        return [self.b_scope, self.b_grab, self.b_remove, self.b_up, self.b_down,
-                self.b_group, self.b_rename,
+        return [self.b_group, self.b_rename,
                 self.b_out, self.b_open, self.b_purge, *self.b_preview, *self.b_merge]
 
     def set_enabled(self, on: bool) -> None:
         T.set_enabled(self.widgets(), on)
+        self.src.set_enabled(on)
         for w in (self.e_prefix, self.e_start, self.e_digits):
             try:
                 w.configure(state="normal" if on else "disabled")
             except tk.TclError:
                 pass
-        try:
-            self.lst.configure(state="normal" if on else "disabled")
-        except tk.TclError:
-            pass
+
