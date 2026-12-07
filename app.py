@@ -37,7 +37,7 @@ DEFAULTS = {
     "clean_scope": [], "clean_rules": "*.html\n*.url\n298.jpg", "clean_recursive": True,
     "merge_scope": [], "merge_out": "", "merge_rename": False, "merge_prefix": "合并",
     "merge_start": 1, "merge_digits": 3, "merge_recursive": True,
-    "merge_group": True, "merge_purge": True, "shell_menu": True,
+    "merge_group": True, "merge_purge": True, "merge_name": "", "shell_menu": True,
     "topmost": True, "geometry": "",
 }
 

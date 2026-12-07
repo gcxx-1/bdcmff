@@ -85,8 +85,16 @@ def plan(files: list[dict], target: str | Path, rename: bool = False,
     return items
 
 
+def safe_name(name: str, fallback: str = "合并") -> str:
+    """清掉 Windows 不允许的字符，空则退回 fallback。"""
+    bad = '<>:"/\\|?*'
+    out = "".join("_" if ch in bad or ord(ch) < 32 else ch for ch in (name or ""))
+    out = out.strip().rstrip(" .")
+    return out or fallback
+
+
 def plan_groups(roots: list[str | Path], base_dir: str | Path,
-                by_parent: bool = True) -> list[dict]:
+                by_parent: bool = True, name: str | None = None) -> list[dict]:
     """把来源分组，每组产出一个新文件夹。
 
     分组规则：同一父目录的算一组；组名取该组第一个来源文件夹的名字。
@@ -113,11 +121,12 @@ def plan_groups(roots: list[str | Path], base_dir: str | Path,
     groups = []
     for b in buckets:
         first = b["roots"][0]
-        name = first.name
-        candidate = name
+        # 只有一组时才接受自定义名；多组各自按首夹命名，避免互相盖住
+        want = safe_name(name, first.name) if (name and len(buckets) == 1) else first.name
+        candidate = want
         n = 2
         while candidate.lower() in used:
-            candidate = f"{name}_{n}"
+            candidate = f"{want}_{n}"
             n += 1
         used.add(candidate.lower())
         groups.append({"parent": b["parent"], "roots": b["roots"],

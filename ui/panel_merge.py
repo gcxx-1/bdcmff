@@ -39,12 +39,17 @@ class MergePanel(tk.Frame):
         self.var_purge = tk.BooleanVar(value=bool(host.cfg.get("merge_purge", True)))
         self.var_recursive = tk.BooleanVar(value=bool(host.cfg.get("merge_recursive", True)))
         self.var_preview = tk.StringVar(value="")
+        self.var_name = tk.StringVar(value=host.cfg.get("merge_name", ""))
+        self._name_auto = not bool(host.cfg.get("merge_name", ""))
+        self._suppress = 0
 
         self._build()
         self.src.set_scope([Path(p) for p in host.cfg.get("merge_scope", []) if Path(p).is_dir()])
         self._paint()
         for v in (self.var_prefix, self.var_start, self.var_digits):
             v.trace_add("write", lambda *_: self._update_preview())
+        self.var_name.trace_add("write", self._on_name_edit)
+        self._name_hint()
         self._update_preview()
 
     # ---------- 界面 ----------
@@ -98,6 +103,21 @@ class MergePanel(tk.Frame):
         self.b_purge = T.btn(orow, "", self.toggle_purge, "ghost")
         self.b_purge.pack(side="left", padx=(10, 0))
 
+        nrow = tk.Frame(self, bg=T.PAPER)
+        nrow.pack(fill="x", pady=(6, 0))
+        tk.Label(nrow, text="新文件夹名", bg=T.PAPER, fg=T.INK3,
+                 font=T.F_S).pack(side="left", padx=(0, 6))
+        nbox = tk.Frame(nrow, bg=T.CARD, highlightthickness=1, highlightbackground=T.HAIR)
+        nbox.pack(side="left")
+        self.e_name = tk.Entry(nbox, textvariable=self.var_name, width=12, relief="flat",
+                               bg=T.CARD, fg=T.INK, insertbackground=T.INK,
+                               font=T.F_MONO_S, bd=0)
+        self.e_name.pack(padx=6, pady=3)
+        self.b_name_def = T.btn(nrow, "↺ 默认", self.reset_name, "ghost")
+        self.b_name_def.pack(side="left", padx=(8, 0))
+        self.lab_name_hint = tk.Label(nrow, text="", bg=T.PAPER, fg=T.INK3, font=T.F_S)
+        self.lab_name_hint.pack(side="left", padx=(6, 0))
+
         T.hair(self, pady=(10, 0))
 
         self.acts = tk.Frame(self, bg=T.PAPER)
@@ -118,7 +138,7 @@ class MergePanel(tk.Frame):
 
     def toggle_group(self) -> None:
         self.var_group.set(not self.var_group.get())
-        self._paint(); self._save(); self._update_preview()
+        self._paint(); self._save(); self._update_preview(); self._name_hint()
 
     def toggle_purge(self) -> None:
         self.var_purge.set(not self.var_purge.get())
@@ -139,6 +159,7 @@ class MergePanel(tk.Frame):
         c["merge_group"] = self.var_group.get()
         c["merge_purge"] = self.var_purge.get()
         c["merge_recursive"] = self.var_recursive.get()
+        c["merge_name"] = "" if self._name_auto else self.var_name.get()
         self.host.save_cfg()
 
     @staticmethod
@@ -173,16 +194,66 @@ class MergePanel(tk.Frame):
         self.counts = {}
         if self.scope:
             self.var_out.set(str(self.scope[0].parent))
+            if self._name_auto:
+                self._set_name(self.scope[0].name, auto=True)
+        else:
+            if self._name_auto:
+                self._set_name("", auto=True)
         self.host.cfg["merge_scope"] = [str(p) for p in self.scope]
         self._save()
         self._sync_stats()
         self._update_preview()
+        self._name_hint()
+
+    def _name_hint(self) -> None:
+        n = 1
+        if self.var_group.get() and self.scope:
+            n = len({str(p.parent).lower() for p in self.scope})
+        if n > 1:
+            self.lab_name_hint.configure(text=f"（分 {n} 组，按首夹命名）")
+            try:
+                self.e_name.configure(state="disabled")
+            except tk.TclError:
+                pass
+        else:
+            self.lab_name_hint.configure(text="（默认取首夹名）")
+            try:
+                self.e_name.configure(state="normal")
+            except tk.TclError:
+                pass
 
     def _sync_stats(self) -> None:
         if self.scope:
             self.var_stats.set(f"{len(self.scope)} SRC · {len(self.groups)} GROUP")
         else:
             self.var_stats.set("")
+
+    def _set_name(self, text: str, auto: bool) -> None:
+        self._suppress = getattr(self, "_suppress", 0) + 1
+        try:
+            self.var_name.set(text)
+        finally:
+            self._suppress -= 1
+        self._name_auto = auto
+
+    def reset_name(self) -> None:
+        """还原成「首个来源文件夹名」。"""
+        if self.scope:
+            self._set_name(self.scope[0].name, auto=True)
+        else:
+            self._set_name("", auto=True)
+        self.host.log("mute", f"新文件夹名已还原：{self.var_name.get() or '（默认）'}")
+
+    def _on_name_edit(self, *_a) -> None:
+        if getattr(self, "_suppress", 0):
+            return
+        self._name_auto = False          # 用户手动改过，不再自动跟随首夹
+        self.host.cfg["merge_name"] = self.var_name.get()
+        self.host.save_cfg()
+
+    def output_name(self) -> str:
+        return mgmod.safe_name(self.var_name.get(),
+                               self.scope[0].name if self.scope else "合并")
 
     def append_scope(self, paths, note: bool = True) -> int:
         return self.src.append(paths, note)
@@ -234,6 +305,7 @@ class MergePanel(tk.Frame):
             "prefix": self.var_prefix.get().strip() or "文件",
             "start": self._int(self.var_start, 1),
             "digits": max(1, min(self._int(self.var_digits, 3), 8)),
+            "name": self.output_name(),
         }
 
     def do_preview(self) -> None:
@@ -244,8 +316,9 @@ class MergePanel(tk.Frame):
         self.host.run("预览", lambda br: self._work_preview(br, prm), self._after_preview)
 
     def _work_preview(self, bridge, prm):
-        groups = mgmod.plan_groups(prm["roots"], prm["base"], prm["by_parent"])
-        payload = []
+        groups = mgmod.plan_groups(prm["roots"], prm["base"], prm["by_parent"],
+                                   prm.get("name"))
+        payload: list[dict] = []
         counts: dict[str, int] = {}
         total = 0
         for g in groups:
@@ -281,7 +354,8 @@ class MergePanel(tk.Frame):
         purge = self.var_purge.get()
         self._save()
 
-        groups = mgmod.plan_groups(prm["roots"], prm["base"], prm["by_parent"])
+        groups = mgmod.plan_groups(prm["roots"], prm["base"], prm["by_parent"],
+                                   prm.get("name"))
         lines = [f"将生成 {len(groups)} 个新文件夹：", ""]
         for g in groups[:5]:
             lines.append(str(g["target"]))
@@ -296,7 +370,8 @@ class MergePanel(tk.Frame):
         self.host.run("合并", lambda br: self._work_merge(br, prm, purge), self._after_merge)
 
     def _work_merge(self, bridge, prm, purge):
-        groups = mgmod.plan_groups(prm["roots"], prm["base"], prm["by_parent"])
+        groups = mgmod.plan_groups(prm["roots"], prm["base"], prm["by_parent"],
+                                   prm.get("name"))
         stats = {"groups": 0, "done": 0, "fail": 0, "bytes": 0, "removed": 0, "kept": 0}
         for g in groups:
             files = mgmod.collect_files([str(r) for r in g["roots"]], prm["recursive"])
@@ -331,13 +406,13 @@ class MergePanel(tk.Frame):
 
     # ---------- 启用态 ----------
     def widgets(self) -> list:
-        return [self.b_group, self.b_rename,
+        return [self.b_group, self.b_name_def, self.b_rename,
                 self.b_out, self.b_open, self.b_purge, *self.b_preview, *self.b_merge]
 
     def set_enabled(self, on: bool) -> None:
         T.set_enabled(self.widgets(), on)
         self.src.set_enabled(on)
-        for w in (self.e_prefix, self.e_start, self.e_digits):
+        for w in (self.e_prefix, self.e_start, self.e_digits, self.e_name):
             try:
                 w.configure(state="normal" if on else "disabled")
             except tk.TclError:
