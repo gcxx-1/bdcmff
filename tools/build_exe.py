@@ -3,7 +3,7 @@
     pip install -r requirements-dev.txt
     py tools/build_exe.py
 
-产物：dist/Bdcmff.exe
+产物：dist/Bdcmff.exe（双击即用，不需要用户装 Python）
 """
 
 from __future__ import annotations
@@ -24,10 +24,13 @@ def main() -> int:
     cmd = [
         sys.executable, "-m", "PyInstaller",
         "--noconfirm", "--clean",
-        "--windowed",
+        "--onefile", "--windowed",
         "--name", "Bdcmff",
         "--icon", str(icon),
         "--add-data", f"{ROOT / 'assets'};assets",
+        "--collect-submodules", "engine",
+        "--collect-submodules", "ui",
+        "--hidden-import", "win32com.client",
         str(ROOT / "app.py"),
     ]
     print(" ".join(cmd))

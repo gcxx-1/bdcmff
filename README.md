@@ -64,7 +64,17 @@
 - 资源管理器右键菜单：「用 Bdcmff 合并 / 清理」；
 - 始终置顶、可折叠成标题条。
 
-## 快速开始
+## 下载使用
+
+**普通用户（推荐）**：到 [Releases](../../releases) 下载 `Bdcmff.exe`，双击即可，无需安装 Python。
+
+- 系统要求：Windows 10 / 11 64 位；
+- 首次运行会在 exe 同目录生成 `config.json` 与 `_work/`（配置、日志、密码本）；
+- exe 未做代码签名，SmartScreen 可能提示「未知发布者」，点「更多信息 → 仍要运行」；
+- 解压 `.7z` / `.rar` / 分卷包仍需要本机安装 [Bandizip](https://www.bandisoft.com/bandizip/)（提供命令行 `bz.exe`）；
+  纯 zip 与清理、合并功能不依赖它。
+
+**从源码运行**：
 
 ```powershell
 git clone https://github.com/<you>/bdcmff.git
@@ -73,11 +83,14 @@ pip install -r requirements.txt
 py app.py
 ```
 
-或者双击 `start.bat`。
+或者双击 `start.bat`。需要 **Python 3.10+**（含 tkinter）。
 
-- 需要 **Windows 10/11** 与 **Python 3.10+**（含 tkinter）；
-- 解压 `.7z` / `.rar` / 分卷包需要本机安装 [Bandizip](https://www.bandisoft.com/bandizip/)（提供命令行 `bz.exe`）；
-  纯 zip 与清理、合并功能不依赖它。
+**自己打包 exe**：
+
+```powershell
+pip install -r requirements-dev.txt
+py tools/build_exe.py      # 产物 dist/Bdcmff.exe
+```
 
 ## 使用
 
