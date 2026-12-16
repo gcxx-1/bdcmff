@@ -94,7 +94,9 @@ class App:
         if self.cfg.get("shell_menu", True):
             from engine import shellmenu
             # 每次都重写一遍：程序换目录后右键命令也能自动指向新位置
-            ok, msg = shellmenu.register(BASE / "app.py")
+            # 打包后注册的是 exe 本身，源码运行注册的是 app.py
+            target = Path(sys.executable) if FROZEN else BASE / "app.py"
+            ok, msg = shellmenu.register(target, icon_path=RES / "assets" / "icon.ico")
             if not ok:
                 self.log("warn", msg)
 

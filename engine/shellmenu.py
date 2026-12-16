@@ -3,6 +3,10 @@
 注册后：
   右键文件夹        → 「用 Bdcmff 合并 / 清理」→ 启动并把该文件夹加入来源
   右键文件夹空白处  → 同上，取当前目录
+
+两种运行方式都支持：
+  源码运行 → pythonw.exe app.py --add "%1"
+  打包 exe → Bdcmff.exe --add "%1"
 """
 
 from __future__ import annotations
@@ -26,7 +30,11 @@ def _pythonw() -> str:
 
 
 def command_for(app_path: str | Path, var: str = "%1") -> str:
-    return f'"{_pythonw()}" "{Path(app_path).resolve()}" --add "{var}"'
+    app = str(Path(app_path).resolve())
+    if app.lower().endswith(".exe"):
+        # 打包版：直接调用 exe，不经过 Python
+        return f'"{app}" --add "{var}"'
+    return f'"{_pythonw()}" "{app}" --add "{var}"'
 
 
 def is_registered() -> bool:
@@ -38,12 +46,13 @@ def is_registered() -> bool:
         return False
 
 
-def register(app_path: str | Path) -> tuple[bool, str]:
+def register(app_path: str | Path, icon_path: str | Path | None = None) -> tuple[bool, str]:
     try:
+        icon = str(Path(icon_path).resolve()) if icon_path else str(Path(app_path).resolve())
         for key_path, var in ((KEY_DIR, "%1"), (KEY_BG, "%V")):
             with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key_path) as k:
                 winreg.SetValueEx(k, "", 0, winreg.REG_SZ, LABEL)
-                winreg.SetValueEx(k, "Icon", 0, winreg.REG_SZ, str(Path(app_path).resolve()))
+                winreg.SetValueEx(k, "Icon", 0, winreg.REG_SZ, icon)
             with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key_path + r"\command") as k:
                 winreg.SetValueEx(k, "", 0, winreg.REG_SZ, command_for(app_path, var))
         return True, "已添加资源管理器右键菜单"
