@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import time
@@ -30,13 +31,19 @@ def has_bandizip() -> bool:
 
 def run_one(name: str) -> tuple[str, float, str]:
     t0 = time.time()
+    # CI 的 Windows 控制台是 cp1252，子进程打印中文会炸；统一强制 UTF-8
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
     proc = subprocess.run([sys.executable, str(HERE / f"{name}.py")],
-                          cwd=str(ROOT), capture_output=True, timeout=300)
+                          cwd=str(ROOT), capture_output=True, timeout=300, env=env)
     out = (proc.stdout + proc.stderr).decode("utf-8", "replace")
     return ("PASS" if proc.returncode == 0 else "FAIL"), time.time() - t0, out
 
 
 def main() -> int:
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     engine_only = "--engine-only" in sys.argv
 
