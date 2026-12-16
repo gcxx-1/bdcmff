@@ -77,7 +77,7 @@
 **从源码运行**：
 
 ```powershell
-git clone https://github.com/<you>/bdcmff.git
+git clone https://github.com/gcxx-1/bdcmff.git
 cd bdcmff
 pip install -r requirements.txt
 py app.py
