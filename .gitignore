@@ -19,3 +19,6 @@ dist/
 
 # 测试临时配置
 tests/test_config.json
+
+# PyInstaller 中间产物
+*.miora
