@@ -1,4 +1,4 @@
-"""批量处理台 —— 窗口外壳。
+"""Bdcmff（批量整理台）—— 窗口外壳。
 
 只负责：标题栏、模块切换、日志、进度、状态。
 具体业务在 ui/panel_extract.py 与 ui/panel_clean.py 两个互不相干的模块里。
@@ -15,8 +15,11 @@ import traceback
 import tkinter as tk
 from pathlib import Path
 
-BASE = Path(__file__).resolve().parent
-sys.path.insert(0, str(BASE))
+# 打包成 exe 后：配置/日志放在 exe 旁边，资源（图标）在 PyInstaller 的解包目录
+FROZEN = bool(getattr(sys, "frozen", False))
+RES = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+BASE = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
+sys.path.insert(0, str(RES))
 
 from engine.store import Manifest
 from ui import theme as T
@@ -65,9 +68,13 @@ class App:
         self.q: queue.Queue = queue.Queue()
 
         self.root = tk.Tk()
-        self.root.title("批量处理台")
+        self.root.title("Bdcmff")
         self.root.configure(bg=T.HAIR)
         self.root.overrideredirect(True)
+        try:
+            self.root.iconbitmap(default=str(RES / "assets" / "icon.ico"))
+        except tk.TclError:
+            pass
         try:
             self.root.attributes("-topmost", bool(self.cfg.get("topmost", True)))
         except tk.TclError:
@@ -168,7 +175,8 @@ class App:
         self.dot.create_oval(2, 2, 8, 8, fill=T.INK3, outline="")
         tk.Label(foot, textvariable=self.var_status, bg=T.PAPER, fg=T.INK2,
                  font=T.F_MONO_S).pack(side="left", padx=(6, 0))
-        tk.Label(foot, text="RH LAB · LOCAL", bg=T.PAPER, fg=T.INK3,
+        from engine import __version__ as _ver
+        tk.Label(foot, text=f"BDCMFF v{_ver}", bg=T.PAPER, fg=T.INK3,
                  font=T.F_MONO_L).pack(side="right")
 
         self.show_tab("extract")
@@ -179,15 +187,23 @@ class App:
         head.pack_propagate(False)
         self.head = head
 
-        mark = tk.Canvas(head, width=22, height=22, bg=T.PAPER, highlightthickness=0)
-        mark.create_line(6, 6, 16, 16, fill=T.INK, width=1)
-        mark.create_line(16, 6, 6, 16, fill=T.INK, width=1)
-        mark.create_rectangle(9, 9, 13, 13, outline=T.INK, width=1)
+        icon_png = RES / "assets" / "icon-256.png"
+        self._logo = None
+        if icon_png.is_file():
+            try:
+                self._logo = tk.PhotoImage(file=str(icon_png)).subsample(16)
+                mark = tk.Label(head, image=self._logo, bg=T.PAPER, bd=0)
+            except tk.TclError:
+                self._logo = None
+        if self._logo is None:
+            mark = tk.Canvas(head, width=22, height=22, bg=T.PAPER, highlightthickness=0)
+            mark.create_rectangle(5, 7, 17, 17, outline=T.INK, width=1)
+            mark.create_line(5, 7, 9, 5, fill=T.INK, width=1)
         mark.pack(side="left", padx=(14, 8))
 
-        brand = tk.Label(head, text="RHINE LAB", bg=T.PAPER, fg=T.INK, font=T.F_MONO_S)
+        brand = tk.Label(head, text="BDCMFF", bg=T.PAPER, fg=T.INK, font=T.F_MONO_S)
         brand.pack(side="left")
-        sub = tk.Label(head, text=" / BATCH OPS", bg=T.PAPER, fg=T.INK3, font=T.F_MONO_L)
+        sub = tk.Label(head, text=" / 批量整理台", bg=T.PAPER, fg=T.INK3, font=T.F_S)
         sub.pack(side="left")
 
         self.btn_close = self._hud("✕", self._quit, danger=True)

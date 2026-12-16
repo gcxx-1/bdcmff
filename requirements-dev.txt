@@ -1,0 +1,7 @@
+-r requirements.txt
+
+# 生成图标
+pillow>=10.0
+
+# 打包 exe（可选）
+pyinstaller>=6.0

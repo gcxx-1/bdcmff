@@ -976,7 +976,7 @@ HKCU\Software\Classes\Directory\shell\BatchArchiveTool
 HKCU\Software\Classes\Directory\Background\shell\BatchArchiveTool
 ```
 
-- 右键**文件夹** → 「用批量处理台合并 / 清理」→ `pythonw app.py --add "%1"`
+- 右键**文件夹** → 「用Bdcmff合并 / 清理」→ `pythonw app.py --add "%1"`
 - 右键文件夹**空白处** → 同一个菜单项 → `--add "%V"`（当前目录）
 
 启动时会**每次重写**这两个键，所以程序换目录后右键命令自动指向新位置。移除用：

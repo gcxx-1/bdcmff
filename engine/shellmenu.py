@@ -1,7 +1,7 @@
 """资源管理器右键菜单注册（HKCU，仅当前用户，不需要管理员）。
 
 注册后：
-  右键文件夹        → 「用批量处理台合并/清理」→ 启动并把该文件夹加入来源
+  右键文件夹        → 「用 Bdcmff 合并 / 清理」→ 启动并把该文件夹加入来源
   右键文件夹空白处  → 同上，取当前目录
 """
 
@@ -13,7 +13,7 @@ from pathlib import Path
 
 KEY_DIR = r"Software\Classes\Directory\shell\BatchArchiveTool"
 KEY_BG = r"Software\Classes\Directory\Background\shell\BatchArchiveTool"
-LABEL = "用批量处理台合并 / 清理"
+LABEL = "用 Bdcmff 合并 / 清理"
 
 
 def _pythonw() -> str:

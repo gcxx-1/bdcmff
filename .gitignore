@@ -1,11 +1,21 @@
-# 运行时产物，不进版本库
+# 运行时产物
 _work/
 __pycache__/
 *.pyc
+*.pyo
 
-# 本机配置（含个人路径）与密码本
+# 本机数据（含个人路径与凭据）
 config.json
 passwords.json
+.workbuddy/
+
+# 构建产物
+build/
+dist/
+*.spec
 
 # 输出目录
 输出/
+
+# 测试临时配置
+tests/test_config.json
